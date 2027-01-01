@@ -24,6 +24,8 @@ const DISCARD_POS := Vector2(222, 88)   # where thrown away cards vanish
 const POOL_POS := Vector2(320, 144)     # middle of the foot of the heap
 const EVENT_POS := Vector2(386, 76)
 const CAST_POS := Vector2(374, 68)      # the spell people are reacting to
+const PROTOCOL := 3      # the same number as in server.py
+const RETRY := 3.0       # seconds between attempts to get back into a match
 const MAX_LAG := 1.8                    # seconds the show may trail behind the game
 const CANDLES := [Vector2(156, 48), Vector2(484, 48)]
 
@@ -46,19 +48,29 @@ var shown := ""
 var lobby_box: Control
 var lobby_count := -1
 var toast: Label
+var login := {}        # what was typed on the title screen, for reconnecting
+var offline: Control   # shown over the table while the connection is down
+var offline_text: Label
 var name_edit: LineEdit
 var host_edit: LineEdit
 var port_edit: LineEdit
+var pass_edit: LineEdit
 var supply_box: SpinBox
 var teams_box: CheckBox
 var return_box: CheckBox
 var confirm: Control
+var confirm_title: Label
+var confirm_text: Label
+var confirm_yes: Button
+var confirm_no: Button
+var confirm_action: Callable
 var rule_box: Control
 var rule_edit: LineEdit
 var born_edit: LineEdit
 var react_box: SpinBox
 var designer: Control
 var look := {}
+var born := []         # [year, month]
 
 # Animation state that survives screen rebuilds.
 var clock := 0.0
@@ -133,6 +145,7 @@ func _ready() -> void:
 	add_child(toast)
 	_make_confirm()
 	_make_rule_box()
+	_make_offline()
 
 	designer = Designer.new()
 	designer.main = self
@@ -144,6 +157,7 @@ func _ready() -> void:
 	var saved := ConfigFile.new()
 	if saved.load("user://settings.cfg") == OK:
 		fx.muted = saved.get_value("last", "muted", false)
+		spells.calm = saved.get_value("last", "calm", false)
 		look = saved.get_value("last", "look", {})
 	if look.is_empty():
 		look = Wizard.random_look()
@@ -173,6 +187,9 @@ func _make_theme() -> Theme:
 		t.set_stylebox(pair[0], "Button", _skin(pair[1]))
 		t.set_stylebox(pair[0], "CheckBox", StyleBoxEmpty.new())
 	t.set_stylebox("hover_pressed", "CheckBox", StyleBoxEmpty.new())
+	for ticked in [true, false]:      # the stock boxes vanish against the dark panels
+		for off in ["", "_disabled"]:
+			t.set_icon(("checked" if ticked else "unchecked") + off, "CheckBox", _tick_box(ticked, off != ""))
 	t.set_stylebox("normal", "LineEdit", _skin("btn_down"))
 	t.set_stylebox("focus", "LineEdit", StyleBoxEmpty.new())
 	t.set_color("font_color", "Button", INK)
@@ -184,6 +201,15 @@ func _make_theme() -> Theme:
 	tip.set_content_margin_all(4)
 	t.set_stylebox("panel", "TooltipPanel", tip)
 	return t
+
+
+func _tick_box(ticked: bool, off: bool) -> ImageTexture:
+	var img := Image.create_empty(14, 14, false, Image.FORMAT_RGBA8)
+	img.fill_rect(Rect2i(1, 1, 12, 12), GREY)
+	img.fill_rect(Rect2i(2, 2, 10, 10), Color("120d18"))
+	if ticked:
+		img.fill_rect(Rect2i(4, 4, 6, 6), GREY if off else GOLD)
+	return ImageTexture.create_from_image(img)
 
 
 func _skin(id: String) -> StyleBoxTexture:
@@ -215,7 +241,7 @@ func _new_screen(tag: String) -> void:
 	table.visible = tag == "table"
 	for g in glows:
 		g.visible = tag != "table"
-	toast.position.y = {"connect": 270, "lobby": 340}.get(tag, 180)
+	toast.position.y = {"connect": 300, "lobby": 340}.get(tag, 180)
 	lobby_box = null
 	lobby_count = -1
 	if screen:
@@ -332,12 +358,41 @@ func _make_confirm() -> void:
 	confirm.visible = false
 	add_child(confirm)
 	var p := _panel(Rect2(190, 120, 260, 100), "panel_target", confirm)
-	_label("Too much mana?", Rect2(8, 14, 244, 14), GOLD, true, p)
-	_label("You will be out of this game.", Rect2(8, 34, 244, 14), INK, true, p)
-	_button("Keep going", Rect2(20, 62, 100, 24), func(): confirm.hide(), p)
-	_button("I'm done", Rect2(140, 62, 100, 24), func():
+	confirm_title = _label("", Rect2(8, 14, 244, 14), GOLD, true, p)
+	confirm_text = _label("", Rect2(8, 32, 244, 28), INK, true, p)
+	confirm_no = _button("", Rect2(20, 66, 100, 24), func(): confirm.hide(), p)
+	confirm_yes = _button("", Rect2(140, 66, 100, 24), func():
 		confirm.hide()
-		net.send({"t": "tap_out"}), p, true)
+		confirm_action.call(), p, true)
+
+
+func _ask(title: String, text: String, no: String, yes: String, action: Callable) -> void:
+	confirm_no.text = no
+	confirm_title.text = title
+	confirm_text.text = text
+	confirm_yes.text = yes
+	confirm_action = action
+	confirm.show()
+
+
+func _ask_tap_out() -> void:
+	_ask("Too much mana?", "You will be out of this game.", "Keep going", "I'm done",
+		func(): net.send({"t": "tap_out"}))
+
+
+func _make_offline() -> void:
+	offline = ColorRect.new()
+	offline.color = Color(0.05, 0.03, 0.08, 0.7)
+	offline.set_anchors_preset(PRESET_FULL_RECT)
+	offline.z_index = 5      # above the cards
+	offline.visible = false
+	add_child(offline)
+	var p := _panel(Rect2(170, 120, 300, 100), "panel_target", offline)
+	_label("Connection lost", Rect2(8, 14, 284, 14), GOLD, true, p)
+	offline_text = _label("", Rect2(8, 32, 284, 28), INK, true, p)
+	_button("Give up", Rect2(100, 66, 100, 24), func():
+		net.close()
+		_leave_table("You can still rejoin with the same name."), p)
 
 
 func _make_rule_box() -> void:
@@ -385,15 +440,23 @@ func _save(section: String, values: Dictionary) -> void:
 func _show_connect() -> void:
 	confirm.hide()
 	rule_box.hide()
+	offline.hide()
 	_new_screen("connect")
 	_title(GAME_NAME, 42, 3)
 	_label("v" + str(ProjectSettings.get_setting("application/config/version")), Rect2(8, 342, 160, 14))
-	_panel(Rect2(122, 100, 268, 166))
-	_panel(Rect2(398, 100, 120, 166))
+	_panel(Rect2(122, 100, 268, 194))
+	_panel(Rect2(398, 100, 120, 194))
 	_wizard({"pid": 0, "look": look}, Vector2(410, 113), screen, screen)
 	panels[0].wizard.scale = Vector2(3, 3)
 	_button("Design wizard", Rect2(406, 230, 104, 24), _open_designer)
-	var fields := [["Name", "Wizard"], ["Server", "127.0.0.1"], ["Port", "7777"], ["Born", ""]]
+	var flashes := CheckBox.new()
+	flashes.text = "Spell flashes"
+	flashes.button_pressed = not spells.calm
+	flashes.position = Vector2(402, 258)
+	flashes.tooltip_text = "Untick it if bright flashes bother you.\nOnly changes what you see."
+	flashes.toggled.connect(func(_on): _toggle_flashes())
+	screen.add_child(flashes)
+	var fields := [["Name", "Wizard"], ["Server", "127.0.0.1"], ["Port", "7777"], ["Password", ""], ["Born", ""]]
 	var edits: Array[LineEdit] = []
 	for i in fields.size():
 		_label(fields[i][0], Rect2(138, 118 + i * 28, 60, 14))
@@ -406,7 +469,10 @@ func _show_connect() -> void:
 	name_edit = edits[0]
 	host_edit = edits[1]
 	port_edit = edits[2]
-	born_edit = edits[3]
+	pass_edit = edits[3]
+	pass_edit.secret = true
+	pass_edit.placeholder_text = "if the server has one"
+	born_edit = edits[4]
 	born_edit.placeholder_text = "MM/YYYY"
 	born_edit.max_length = 7
 	born_edit.tooltip_text = "Some curses hit by age or birth month.\nOnly the server sees this."
@@ -416,13 +482,18 @@ func _show_connect() -> void:
 		name_edit.text = saved.get_value("last", "name", "Wizard")
 		host_edit.text = saved.get_value("last", "host", "127.0.0.1")
 		port_edit.text = saved.get_value("last", "port", "7777")
+		pass_edit.text = saved.get_value("last", "password", "")
 		born_edit.text = saved.get_value("last", "born", "")
-	_button("Enter the tower", Rect2(200, 230, 176, 24), func():
+	_button("Enter the tower", Rect2(200, 258, 176, 24), func():
 		if _born().is_empty():
 			_say("Enter your birth month and year, like 04/1995. Some curses need it.")
 			return
 		_say("Connecting...")
-		net.open(host_edit.text.strip_edges(), int(port_edit.text)), null, true)
+		login = {"name": name_edit.text, "host": host_edit.text.strip_edges(), "port": port_edit.text,
+			"password": pass_edit.text, "born": born_edit.text}
+		born = _born()
+		_save("last", login)
+		net.open(login.host, int(login.port)), null, true)
 
 
 ## [year, month], or empty if the box does not hold a sensible date.
@@ -443,30 +514,45 @@ func _on_look_chosen(chosen: Dictionary) -> void:
 	look = chosen
 	_save("last", {"look": look})
 	if state.is_empty():
-		var typed := [name_edit.text, host_edit.text, port_edit.text, born_edit.text]
+		var typed := [name_edit.text, host_edit.text, port_edit.text, born_edit.text, pass_edit.text]
 		_show_connect()
 		name_edit.text = typed[0]
 		host_edit.text = typed[1]
 		port_edit.text = typed[2]
 		born_edit.text = typed[3]
+		pass_edit.text = typed[4]
 	else:
 		net.send({"t": "look", "look": look})
 
 
 func _token_key() -> String:
-	return "%s:%s:%s" % [host_edit.text, port_edit.text, name_edit.text]
+	return "%s:%s:%s" % [login.host, login.port, login.name]
 
 
 func _on_connected() -> void:
-	_save("last", {"name": name_edit.text, "host": host_edit.text, "port": port_edit.text,
-		"born": born_edit.text})
 	var saved := ConfigFile.new()
 	saved.load("user://settings.cfg")
-	net.send({"t": "join", "name": name_edit.text, "look": look, "born": _born(),
-		"token": saved.get_value("tokens", _token_key(), "")})
+	net.send({"t": "join", "protocol": PROTOCOL, "name": login.name, "password": login.password,
+		"look": look, "born": born, "token": saved.get_value("tokens", _token_key(), "")})
 
 
 func _on_disconnected(reason: String) -> void:
+	if state.is_empty():
+		_leave_table(reason)
+		return
+	# We were in, so keep knocking until the server lets us back in.
+	if not offline.visible:
+		confirm.hide()
+		rule_box.hide()
+		designer.hide()
+		offline_text.text = "Trying to get you back in..."
+		offline.show()
+	await get_tree().create_timer(RETRY).timeout
+	if offline.visible:
+		net.open(login.host, int(login.port))
+
+
+func _leave_table(reason: String) -> void:
 	state = {}
 	_reset_choice()
 	_show_connect()
@@ -476,14 +562,24 @@ func _on_disconnected(reason: String) -> void:
 func _on_message(msg: Dictionary) -> void:
 	match msg.get("t"):
 		"welcome":
+			if msg.get("protocol") != PROTOCOL:
+				net.close()
+				_leave_table("The server runs a different version of the game.")
+				return
+			offline.hide()
 			my_pid = msg.pid
 			defs = msg.defs
 			last_fx = -1
 			_save("tokens", {_token_key(): msg.token})
 		"error":
-			_say(msg.msg)
-			if state.is_empty():   # refused at the door, e.g. game already running
+			if state.is_empty() or offline.visible:   # refused at the door, e.g. game already running
 				net.close()
+				_leave_table(msg.msg)
+			else:
+				_say(msg.msg)
+		"replaced":
+			net.close()
+			_leave_table(msg.msg)
 		"state":
 			state = msg
 			if state.phase == "lobby":
@@ -525,14 +621,14 @@ func _show_lobby() -> void:
 		_title("THE LOBBY", 16, 3)
 		_panel(Rect2(60, 62, 250, 224))
 		_panel(Rect2(326, 62, 254, 192))
-		_label("House rules", Rect2(340, 72, 200, 14), GOLD)
+		_label("House rules", Rect2(340, 72, 90, 14), GOLD)
 		_label("Mana pool", Rect2(340, 95, 90, 14))
 		supply_box = SpinBox.new()
 		supply_box.position = Vector2(470, 90)
 		supply_box.size = Vector2(90, 22)
 		supply_box.min_value = 70
 		supply_box.max_value = 999
-		supply_box.value = 70
+		supply_box.value = state.house.supply
 		supply_box.custom_arrow_step = 10
 		screen.add_child(supply_box)
 		_label("For the whole table", Rect2(340, 119, 200, 14), GREY)
@@ -541,43 +637,71 @@ func _show_lobby() -> void:
 		react_box.position = Vector2(470, 138)
 		react_box.size = Vector2(90, 22)
 		react_box.max_value = 30
-		react_box.value = 5
+		react_box.value = state.house.react
 		react_box.tooltip_text = "How long everyone who isn't being attacked can\nreact to a spell. 0 = only the target may react."
 		screen.add_child(react_box)
 		return_box = CheckBox.new()
 		return_box.text = "Spent mana returns"
-		return_box.button_pressed = true
+		return_box.button_pressed = state.house.return_mana
 		return_box.position = Vector2(336, 162)
 		screen.add_child(return_box)
 		teams_box = CheckBox.new()
 		teams_box.text = "Teams of two"
+		teams_box.button_pressed = state.house.teams
 		teams_box.position = Vector2(336, 184)
 		screen.add_child(teams_box)
-		_button("Start the duel", Rect2(340, 216, 226, 28), func():
-			supply_box.apply()    # take a typed number even without Enter
-			react_box.apply()
-			var msg := {"t": "start", "return_mana": return_box.button_pressed,
-				"teams": teams_box.button_pressed, "react": int(react_box.value),
-				"supply": int(supply_box.value)}
-			net.send(msg), null, true)
+		for box in [supply_box, react_box]:
+			box.value_changed.connect(func(_v): _send_house())
+		for box in [return_box, teams_box]:
+			box.toggled.connect(func(_on): _send_house())
 		_button("Design wizard", Rect2(326, 262, 254, 28), _open_designer)
 	if lobby_box:
 		lobby_box.free()
 	lobby_box = Control.new()
 	screen.add_child(lobby_box)
+	_house_rules()
 	for i: int in state.players.size():
 		var p: Dictionary = state.players[i]
 		var spot := _lobby_spot(i)
 		_wizard(p, spot, lobby_box, lobby_box)
 		_label(p.name, Rect2(spot + Vector2(36, 12), Vector2(76, 14)),
 			_colour(p), false, lobby_box)
-		if p.pid == my_pid:
-			_label("you", Rect2(spot + Vector2(36, 24), Vector2(76, 14)), GREY, false, lobby_box)
+		var tag := ", ".join((["you"] if p.pid == my_pid else []) + (["host"] if p.pid == state.host else []))
+		if tag:
+			_label(tag, Rect2(spot + Vector2(36, 24), Vector2(76, 14)), GREY, false, lobby_box)
 	_colour_picker()
 	if state.players.size() > lobby_count and lobby_count >= 0:
 		fx.sound("cast")
 		fx.burst(_lobby_spot(state.players.size() - 1) + Vector2(16, 16), Fx.HEX, 26, 70, -20)
 	lobby_count = state.players.size()
+
+
+## The host sets the rules and starts. Everyone else watches them change.
+func _house_rules() -> void:
+	var mine: bool = state.host == my_pid
+	supply_box.editable = mine
+	react_box.editable = mine
+	return_box.disabled = not mine
+	teams_box.disabled = not mine
+	if mine:
+		_button("Start the duel", Rect2(340, 216, 226, 28), func():
+			supply_box.apply()    # take a typed number even without Enter
+			react_box.apply()
+			net.send({"t": "start", "return_mana": return_box.button_pressed,
+				"teams": teams_box.button_pressed, "react": int(react_box.value),
+				"supply": int(supply_box.value)}), lobby_box, true)
+		return
+	_label("%s is the host and starts the duel." % _name_of(state.host), Rect2(336, 217, 234, 28), GREY, true, lobby_box)
+	supply_box.set_value_no_signal(state.house.supply)
+	react_box.set_value_no_signal(state.house.react)
+	return_box.set_pressed_no_signal(state.house.return_mana)
+	teams_box.set_pressed_no_signal(state.house.teams)
+
+
+func _send_house() -> void:
+	if not state.is_empty() and state.phase == "lobby" and state.host == my_pid:
+		net.send({"t": "house", "return_mana": return_box.button_pressed, "teams": teams_box.button_pressed,
+			"react": int(react_box.value), "supply": int(supply_box.value)})
 
 
 ## Your colour, one click away, and a word of warning when somebody else wears it too.
@@ -999,7 +1123,7 @@ func _send_lizard() -> void:
 
 
 func _card_under_mouse() -> int:
-	if confirm.visible or rule_box.visible or designer.visible:
+	if confirm.visible or rule_box.visible or designer.visible or offline.visible:
 		return 0
 	var found := 0
 	for c in cards:
@@ -1028,7 +1152,8 @@ func _animate_table(delta: float) -> float:
 			continue
 		var view: Dictionary = panels[p.pid]
 		var flash: float = seat.flash
-		view.node.modulate = Color(1 + flash * 2, 1 + flash, 1 + flash)
+		view.node.modulate = Color(1, 1 - flash * 0.4, 1 - flash * 0.4) if spells.calm \
+			else Color(1 + flash * 2, 1 + flash, 1 + flash)
 		var bob := Vector2.ZERO
 		if p.alive and state.turn == p.pid:
 			bob.y = -snappedf(absf(sin(clock * 5.0)) * 3, 0.5)
@@ -1214,6 +1339,11 @@ func _show_table() -> void:
 	var icon := _button("", Rect2(612, 2, 24, 24), _toggle_sound)
 	icon.tooltip_text = "Sound"
 	_sprite("sound_off" if fx.muted else "sound_on", Vector2(6, 7), icon)
+	icon = _button("", Rect2(612, 28, 24, 24), func():
+		_toggle_flashes()
+		_show_table())
+	icon.tooltip_text = "Spell flashes: " + ("off" if spells.calm else "on")
+	_sprite("flash_off" if spells.calm else "flash_on", Vector2(6, 7), icon)
 
 	_hand(me)
 	_action_bar(me)
@@ -1548,7 +1678,7 @@ func _my_move() -> bool:
 func _action_bar(me: Dictionary) -> void:
 	if state.phase != "playing" or not me.alive:
 		return
-	_button("Tap out", Rect2(540, 2, 70, 24), func(): confirm.show())
+	_button("Tap out", Rect2(540, 2, 70, 24), _ask_tap_out)
 	var pend: Variant = state.pending
 	var pass_on := func(): net.send({"t": "pass"})
 	if steps:
@@ -1579,6 +1709,8 @@ func _action_bar(me: Dictionary) -> void:
 				timer_bar.size = Vector2(100, 2)
 				timer_bar.mouse_filter = MOUSE_FILTER_IGNORE
 				screen.add_child(timer_bar)
+	elif _holding_up() != "":
+		_hint("%s lost connection. Wait, or click their panel." % _holding_up(), true)
 	elif pend:
 		_hint("%s. Waiting for reactions..." % _pending_text(pend))
 	elif state.busy:
@@ -1607,6 +1739,15 @@ func _buttons(row: Array) -> void:
 		var b := _button(o[0], Rect2(x + 1, 208, 98, 24), o[1], null, o.size() > 2 and o[2])
 		b.disabled = o.size() > 3 and o[3]
 		x += 100
+
+
+## Somebody who dropped out while the game can't go on without them.
+func _holding_up() -> String:
+	var needed: Array = state.pending.waiting if state.pending else (state.busy if state.busy else [state.turn])
+	for p in state.players:
+		if p.pid in needed and p.alive and not p.connected:
+			return p.name
+	return ""
 
 
 func _name_of(pid: int) -> String:
@@ -1673,6 +1814,11 @@ func _bill_bar(bill: Dictionary) -> void:
 
 func _hint(text: String, urgent := false) -> void:
 	_plate(text, Vector2(320, 193), GOLD if urgent else INK, urgent)
+
+
+func _toggle_flashes() -> void:
+	spells.calm = not spells.calm
+	_save("last", {"calm": spells.calm})
 
 
 func _toggle_sound() -> void:
@@ -1904,7 +2050,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		var full := get_window().mode == Window.MODE_FULLSCREEN
 		get_window().mode = Window.MODE_WINDOWED if full else Window.MODE_FULLSCREEN
 	if shown == "table" and event.is_pressed() and not event.is_echo() \
-			and not confirm.visible and not rule_box.visible:
+			and not confirm.visible and not rule_box.visible and not offline.visible:
 		if event.keycode == KEY_SPACE:
 			net.send({"t": "drink"})
 		elif event.keycode == KEY_ESCAPE and steps:
@@ -2027,7 +2173,8 @@ func _on_player_clicked(pid: int) -> void:
 					plan.targets.append(pid)
 			_step_done()
 		elif steps.is_empty() and not p.connected and p.alive and state.phase == "playing":
-			net.send({"t": "tap_out", "pid": pid})   # remove someone who dropped
+			_ask("Carry on without %s?" % p.name, "They can't rejoin this match after that.", "Wait for them", "Remove them",
+				func(): net.send({"t": "tap_out", "pid": pid}))
 		return
 
 

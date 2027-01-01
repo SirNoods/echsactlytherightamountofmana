@@ -5,9 +5,14 @@ signal connected
 signal disconnected(reason: String)
 signal message(data: Dictionary)
 
+const PING := 3.0       # seconds between signs of life
+const QUIET := 10.0     # without an answer for this long, the connection is dead
+
 var _peer: StreamPeerTCP
 var _buffer := PackedByteArray()
 var _was_connected := false
+var _ping := 0.0
+var _quiet := 0.0
 
 
 func open(host: String, port: int) -> void:
@@ -23,6 +28,8 @@ func close() -> void:
 	_peer = null
 	_buffer.clear()
 	_was_connected = false
+	_ping = 0.0
+	_quiet = 0.0
 
 
 func send(data: Dictionary) -> void:
@@ -35,8 +42,13 @@ func _fail(reason: String) -> void:
 	disconnected.emit(reason)
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if not _peer:
+		return
+	# A frame that took ages (PC asleep, window being dragged) says nothing about the connection.
+	_quiet += minf(delta, 0.5)
+	if _quiet > QUIET:
+		_fail("Connection lost." if _was_connected else "The server does not answer.")
 		return
 	_peer.poll()
 	var status := _peer.get_status()
@@ -47,9 +59,15 @@ func _process(_delta: float) -> void:
 		return
 	if not _was_connected:
 		_was_connected = true
+		_quiet = 0.0
 		connected.emit()
+	_ping += delta
+	if _ping >= PING:
+		_ping = 0.0
+		send({"t": "ping"})
 	var available := _peer.get_available_bytes()
 	if available > 0:
+		_quiet = 0.0
 		_buffer.append_array(_peer.get_data(available)[1])
 	while true:
 		var end := _buffer.find(10)

@@ -3,6 +3,25 @@
 Versions follow [semantic versioning](https://semver.org). The Release workflow adds new sections
 from the commit messages.
 
+## 0.1.0-beta.3 (2027-01-01)
+
+Everyone needs this version, and so does the server.
+
+### Added
+
+- The lobby has a host: only they can change the house rules and start, and everyone sees the rules
+- An optional password for the server, also in the NixOS module (passwordFile)
+- A switch for the bright spell flashes, on the title screen and at the table
+- Your game reconnects by itself when the connection drops in a match
+- The table says when it is waiting for someone who dropped out, and asks before removing them
+- A clear message when your game and the server are different versions
+
+### Fixed
+
+- A connection that died silently, such as lost Wi-Fi, could lock you out of your own match
+- If everybody dropped out at once the match was lost. It now waits 5 minutes
+- Empty tick boxes were almost invisible
+
 ## 0.1.0-beta.2 (2027-01-01)
 
 ### Changed

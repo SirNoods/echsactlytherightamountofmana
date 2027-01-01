@@ -573,25 +573,79 @@ def random_move(g, rng, played):
         pass
 
 
+class House(unittest.TestCase):
+    def test_only_the_host_sets_the_rules(self):
+        g = Game()
+        for name in "abc":
+            g.add_player(name)
+        self.assertEqual(g.host, 1)
+        with self.assertRaises(RuleError):
+            g.set_house(2, {"supply": 100})
+        g.set_house(1, {"supply": 5000, "teams": 1, "junk": 2})
+        self.assertEqual(g.house, {"supply": 999, "react": 5, "return_mana": True, "teams": True})
+        with self.assertRaises(ValueError):
+            g.set_house(1, {"supply": "x"})
+        g.remove_player(1)
+        self.assertEqual(g.host, 2)
+
+    def test_host_returns_to_its_owner(self):
+        g = new_game(3)
+        g.player(1).connected = False
+        self.assertEqual(g.view(3)["host"], 2)
+        g.player(1).connected = True
+        self.assertEqual(g.host, 1)
+
+
 class Network(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        server.forget()
+        server.clients.clear()
+        self.srv = await asyncio.start_server(server.serve_client, "127.0.0.1", 0)
+        self.writers = []
+
+    async def asyncTearDown(self):
+        for w in self.writers:
+            w.close()
+        await asyncio.sleep(0.05)
+        self.srv.close()
+        if server.cleanup:
+            server.cleanup.cancel()
+            server.cleanup = None
+
+    async def connect(self, **join):
+        r, w = await asyncio.open_connection("127.0.0.1", self.srv.sockets[0].getsockname()[1])
+        self.writers.append(w)
+        self.say(w, t="join", **{"protocol": server.PROTOCOL, **join})
+        return r, w
+
+    def say(self, w, **msg):
+        w.write((json.dumps(msg) + "\n").encode())
+
+    async def until(self, r, pred):
+        while True:
+            m = json.loads(await asyncio.wait_for(r.readline(), 3))
+            if pred(m):
+                return m
+
+    async def token(self, r):
+        return (await self.until(r, lambda m: m["t"] == "welcome"))["token"]
+
+    async def match(self):
+        """Two players in a running game: reader, writer and token of each."""
+        r1, w1 = await self.connect(name="a")
+        t1 = await self.token(r1)
+        r2, w2 = await self.connect(name="b")
+        t2 = await self.token(r2)
+        self.say(w1, t="start")
+        for r in (r1, r2):
+            await self.until(r, lambda m: m.get("phase") == "playing")
+        return (r1, w1, t1), (r2, w2, t2)
+
     async def test_two_clients_and_reconnect(self):
-        srv = await asyncio.start_server(server.serve_client, "127.0.0.1", 0)
-        port = srv.sockets[0].getsockname()[1]
-
-        async def connect(**join):
-            r, w = await asyncio.open_connection("127.0.0.1", port)
-            w.write((json.dumps({"t": "join", **join}) + "\n").encode())
-            return r, w
-
-        async def until(r, pred):
-            while True:
-                m = json.loads(await asyncio.wait_for(r.readline(), 2))
-                if pred(m):
-                    return m
-
-        r1, w1 = await connect(name="a", look={"hat": 2})
-        token = (await until(r1, lambda m: m["t"] == "welcome"))["token"]
-        r2, w2 = await connect(name="b")
+        until = self.until
+        r1, w1 = await self.connect(name="a", look={"hat": 2})
+        token = await self.token(r1)
+        r2, w2 = await self.connect(name="b")
         await until(r2, lambda m: m["t"] == "state" and len(m["players"]) == 2)
         w2.write(b'{"t":"look","look":{"pet":1}}\n')
         state = await until(r1, lambda m: m["t"] == "state" and len(m["players"]) == 2 and m["players"][1]["look"])
@@ -601,12 +655,75 @@ class Network(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(state["hand"]), 5)
         w1.close()
         await until(r2, lambda m: m["t"] == "state" and not m["players"][0]["connected"])
-        r1, w1 = await connect(name="a", token=token)
+        r1, w1 = await self.connect(name="a", token=token)
         self.assertEqual((await until(r1, lambda m: m["t"] == "welcome"))["pid"], 1)
+
+    async def test_guest_cannot_start(self):
+        r1, w1 = await self.connect(name="a")
+        await self.token(r1)
+        r2, w2 = await self.connect(name="b")
+        await self.token(r2)
+        self.say(w2, t="start")
+        self.assertIn("host", (await self.until(r2, lambda m: m["t"] == "error"))["msg"])
+        self.say(w1, t="house", supply=120)
+        state = await self.until(r2, lambda m: m["t"] == "state" and m["house"]["supply"] == 120)
+        self.assertEqual((state["phase"], state["host"]), ("lobby", 1))
+        w1.close()
+        await self.until(r2, lambda m: m["t"] == "state" and m["host"] == 2)
+
+    async def test_password_and_version(self):
+        self.addCleanup(setattr, server, "password", "")
+        server.password = "Echsenhöhle"
+        for join, word in (({"password": "nope"}, "Wrong"), ({}, "needs a password"),
+                           ({"password": "Echsenhöhle", "protocol": None}, "versions")):
+            r, _ = await self.connect(name="x", **join)
+            self.assertIn(word, (await self.until(r, lambda m: True))["msg"])
+            self.assertEqual(await asyncio.wait_for(r.read(), 2), b"")
+        self.assertEqual(server.game.players, [])
+        r, _ = await self.connect(name="a", password="Echsenhöhle")
+        await self.token(r)
+
+    async def test_rejoin_replaces_a_dead_connection(self):
+        (r1, _, t1), (r2, _, _) = await self.match()
+        r3, w3 = await self.connect(name="a", token=t1)     # the old one never said goodbye
+        self.assertEqual((await self.until(r3, lambda m: m["t"] == "welcome"))["pid"], 1)
+        await self.until(r1, lambda m: m["t"] == "replaced")
+        self.assertEqual(await asyncio.wait_for(r1.read(), 2), b"")
+        state = await self.until(r3, lambda m: m["t"] == "state")
+        self.assertTrue(state["players"][0]["connected"])
+        self.assertTrue(state["hand"])
+        self.say(w3, t="ping")
+        await self.until(r3, lambda m: m["t"] == "pong")
+        self.assertTrue(server.game.player(1).connected)
+
+    async def test_silence_counts_as_gone(self):
+        self.addCleanup(setattr, server, "QUIET", server.QUIET)
+        server.QUIET = 0.4
+        _, (r2, w2, _) = await self.match()
+
+        async def chat():
+            while True:
+                self.say(w2, t="ping")
+                await asyncio.sleep(0.1)
+        task = asyncio.create_task(chat())
+        self.addCleanup(task.cancel)
+        state = await self.until(r2, lambda m: m["t"] == "state" and not m["players"][0]["connected"])
+        self.assertTrue(state["players"][1]["connected"])
+
+    async def test_abandoned_match_waits_then_resets(self):
+        self.addCleanup(setattr, server, "KEEP", server.KEEP)
+        server.KEEP = 0.5
+        (_, w1, t1), (_, w2, _) = await self.match()
         w1.close()
         w2.close()
-        await asyncio.sleep(0.05)
-        srv.close()
+        await asyncio.sleep(0.2)
+        r, w = await self.connect(name="a", token=t1)
+        await self.until(r, lambda m: m.get("phase") == "playing")
+        await asyncio.sleep(0.5)
+        self.assertEqual(server.game.phase, "playing")      # the countdown stopped
+        w.close()
+        await asyncio.sleep(0.8)
+        self.assertEqual((server.game.phase, server.game.players), ("lobby", []))
 
 
 if __name__ == "__main__":

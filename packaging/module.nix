@@ -21,10 +21,20 @@ in {
       default = 7777;
       description = "TCP port to listen on.";
     };
+    passwordFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/var/lib/secrets/wizard-password";
+      description = ''
+        File with the password players need to join. Without it, anyone can join.
+        Give the path as a string, so that the file is not copied into the Nix store.
+        The file only has to be readable by root.
+      '';
+    };
     openFirewall = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Open the port in the firewall. The server has no password.";
+      description = "Open the port in the firewall. Set passwordFile too if strangers can reach it.";
     };
   };
 
@@ -35,7 +45,9 @@ in {
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
       serviceConfig = {
-        ExecStart = "${lib.getExe cfg.package} --host ${cfg.address} --port ${toString cfg.port}";
+        ExecStart = "${lib.getExe cfg.package} --host ${cfg.address} --port ${toString cfg.port}"
+          + lib.optionalString (cfg.passwordFile != null) " --password-file %d/password";
+        LoadCredential = lib.mkIf (cfg.passwordFile != null) [ "password:${cfg.passwordFile}" ];
         Restart = "on-failure";
         DynamicUser = true;
         ProtectHome = true;

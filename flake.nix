@@ -58,7 +58,11 @@
             {
               nixpkgs.hostPlatform = pkgs.stdenv.hostPlatform.system;
               system.stateVersion = lib.trivial.release;
-              services.echsactlytherightamountofmana = { enable = true; openFirewall = true; };
+              services.echsactlytherightamountofmana = {
+                enable = true;
+                openFirewall = true;
+                passwordFile = "/var/lib/secrets/wizard-password";
+              };
             }
           ];
         }).config.systemd.units."echsactlytherightamountofmana.service".unit;

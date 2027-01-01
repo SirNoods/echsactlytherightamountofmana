@@ -12,6 +12,7 @@ const LEAD := {"arrow": 0.5, "fireball": 0.7, "meteor": 1.15, "armageddon": 1.5,
 	"elder": 0.9, "younger": 0.9, "vigour": 0.9, "even": 0.9, "odd": 0.9}
 
 var fx: Control
+var calm := false           # no bright flashes, lightning holds still
 var weather := ""           # element of the storm that is raging, if any
 var clock := 0.0
 var snow := 0.0             # how much of each fills the air, 0 to 1
@@ -218,11 +219,16 @@ func storm(element: String) -> void:
 			_after(0.25, veil.bind(Color("dff4ff"), 0.35, 0.3, 0.05))
 
 
+## Tints the whole arena. One that rises in under a quarter of a second is a flash.
 func veil(colour: Color, strength: float, secs: float, rise := 0.25) -> void:
+	if calm and rise < 0.25:
+		return
 	_veils.append({"c": colour, "a": strength, "t": 0.0, "life": secs, "rise": rise})
 
 
 func bolt(from: Vector2, to: Vector2, life := 0.3, wide := 2.0) -> void:
+	if calm:
+		life = maxf(life, 0.6)
 	_bolts.append({"a": from, "b": to, "t": life, "life": life, "w": wide})
 
 
@@ -272,10 +278,10 @@ func _shot_at(s: Dictionary, k: float) -> Vector2:
 
 func _process(delta: float) -> void:
 	clock += delta
-	var calm := {"snow": 0.16 if weather == "ice" else 0.0, "embers": 0.35 if weather == "fire" else 0.0,
+	var rest := {"snow": 0.16 if weather == "ice" else 0.0, "embers": 0.35 if weather == "fire" else 0.0,
 		"frost": 0.12 if weather == "ice" else 0.0, "runes": 0.0}
-	for k in calm:
-		var goal: float = 1.0 if clock < _gale[k] else calm[k]
+	for k in rest:
+		var goal: float = 1.0 if clock < _gale[k] else rest[k]
 		set(k, move_toward(get(k), goal, delta * (2.2 if goal > get(k) else 0.9)))
 	if weather == "electric" and clock > _next_flash:      # far off thunder
 		_next_flash = clock + randf_range(5, 10)
@@ -330,7 +336,10 @@ func _draw() -> void:
 		var bits := maxi(4, int(b.a.distance_to(b.b) / 16))
 		var points := PackedVector2Array([b.a])
 		for i in range(1, bits):
-			points.append((b.a.lerp(b.b, float(i) / bits) + Vector2(randf_range(-7, 7), randf_range(-7, 7))).snappedf(0.5))
+			var kink := Vector2(randf_range(-7, 7), randf_range(-7, 7))
+			if calm:
+				kink = Vector2(sin(i * 12.9 + b.b.x), sin(i * 78.2 + b.b.y)) * 7
+			points.append((b.a.lerp(b.b, float(i) / bits) + kink).snappedf(0.5))
 		points.append(b.b)
 		draw_polyline(points, Color(Fx.VOLT[2], 0.35 * fade), b.w * 3)
 		draw_polyline(points, Color(Fx.VOLT[1], fade), b.w)
