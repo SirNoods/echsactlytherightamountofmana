@@ -1,0 +1,30 @@
+name: Announce on Discord
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      DISCORD_WEBHOOK:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to announce, such as v0.1.0-beta.2
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  announce:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+    steps:
+      - uses: actions/checkout@v7
+      # A problem here only leaves a warning, the release itself is already out.
+      - run: tools/announce.sh "$TAG" || echo "::warning::The release was not announced on Discord, see the log"

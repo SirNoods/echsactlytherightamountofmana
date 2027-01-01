@@ -84,6 +84,10 @@ the downloads. Versions with a dash, like `0.2.0-beta.1`, are marked as pre-rele
   updated together (0.1.0 to 0.2.0), and the last one for changes that still work with the older
   version (0.1.0 to 0.1.1).
 
+Each release is then announced on Discord, if the repository has a secret named `DISCORD_WEBHOOK`
+with the URL of a channel's webhook. Without it, or if Discord is down, the release still goes out.
+Actions > Announce on Discord posts a release again.
+
 ## Rules as implemented
 
 - Tap out (the button) is the Too Much Mana knockout.

@@ -21,6 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
     env:
       VERSION: ${{ inputs.version }}
       GH_TOKEN: ${{ github.token }}
@@ -36,6 +38,7 @@ jobs:
           cat .github/downloads.md >> "$RUNNER_TEMP/notes.md"
       - uses: ./.github/actions/build
       - name: Commit, tag and publish
+        id: publish
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -46,3 +49,12 @@ jobs:
           flags=(--verify-tag --title "Echsactlytherightamountofmana $VERSION" --notes-file "$RUNNER_TEMP/notes.md")
           if [[ $VERSION == *-* ]]; then flags+=(--prerelease); fi
           gh release create "v$VERSION" dist/* "${flags[@]}"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
+  announce:
+    needs: release
+    uses: ./.github/workflows/announce.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+    secrets:
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
