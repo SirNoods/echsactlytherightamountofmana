@@ -3,6 +3,13 @@
 Versions follow [semantic versioning](https://semver.org). The Release workflow adds new sections
 from the commit messages.
 
+## 0.1.0-beta.2 (2027-01-01)
+
+### Changed
+
+- Rename the game to Echsactlytherightamountofmana, with a lizard for the Echs on the title screen
+- Downloads, the Nix package, its commands and the NixOS service now carry the new name (services.echsactlytherightamountofmana)
+
 ## 0.1.0-beta.1 (2027-01-01)
 
 The first public beta.
