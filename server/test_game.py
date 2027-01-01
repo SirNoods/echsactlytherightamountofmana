@@ -778,6 +778,12 @@ class Network(unittest.IsolatedAsyncioTestCase):
         a._frame(1, b"x" * 70000)
         await a.hung_up()
 
+    async def test_nicknames(self):
+        a = await self.enter("  " + "ö" * 24 + "x ")
+        b = await self.enter("   ", a.lobby)
+        state = await b.until(lambda m: m["t"] == "state" and len(m["players"]) == 2)
+        self.assertEqual([p["name"] for p in state["players"]], ["ö" * 24, "Wizard"])
+
     async def test_old_clients_are_told(self):
         r, w = await self.open()
         w.write(b'{"t":"join","name":"old"}\n')

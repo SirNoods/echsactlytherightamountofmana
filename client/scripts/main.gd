@@ -20,6 +20,8 @@ const GOLD := Color("ffd84a")
 const GREY := Color("a29ab4")
 const RED := Color("ff8a75")
 const TEXT_SIZE := 13    # the font lines up with the art pixels at this size
+const SMALLEST := 9       # long names shrink to this size before they are cut short
+const MAX_NAME := 24     # the same number as in server.py
 const DECK_POS := Vector2(186, 88)
 const DISCARD_POS := Vector2(222, 88)   # where thrown away cards vanish
 const POOL_POS := Vector2(320, 144)     # middle of the foot of the heap
@@ -273,6 +275,31 @@ func _label(text: String, rect: Rect2, colour := INK, centre := false, parent: N
 	return l
 
 
+## How much room wrapped text takes, broken the way labels do it.
+func _text_size(text: String, width: float, size: int) -> Vector2:
+	return theme.default_font.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, width, size, -1,
+		TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE)
+
+
+## Shrink a label's text until it fits its box. A box of one line never wraps.
+## What is still too long at the smallest size ends in dots.
+func _fit(l: Label, smallest := SMALLEST) -> Label:
+	var font := theme.default_font
+	var one_line := l.size.y < font.get_height(TEXT_SIZE) * 2
+	if one_line:
+		l.autowrap_mode = TextServer.AUTOWRAP_OFF
+	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	for size in range(TEXT_SIZE, smallest - 1, -1):
+		l.add_theme_font_size_override("font_size", size)
+		var need := font.get_string_size(l.text, HORIZONTAL_ALIGNMENT_LEFT, -1, size) if one_line \
+			else _text_size(l.text, l.size.x, size)
+		if need.x <= l.size.x and (one_line or need.y <= l.size.y):
+			break
+	if one_line:      # smaller letters would otherwise stick to the top
+		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	return l
+
+
 func _button(text: String, rect: Rect2, action: Callable, parent: Node = null, gold := false) -> Button:
 	var b := Button.new()
 	b.text = text
@@ -371,6 +398,7 @@ func _make_confirm() -> void:
 func _ask(title: String, text: String, no: String, yes: String, action: Callable) -> void:
 	confirm_no.text = no
 	confirm_title.text = title
+	_fit(confirm_title)
 	confirm_text.text = text
 	confirm_yes.text = yes
 	confirm_action = action
@@ -479,7 +507,7 @@ func _show_connect() -> void:
 	born_edit.placeholder_text = "MM/YYYY"
 	born_edit.max_length = 7
 	born_edit.tooltip_text = "Some curses hit by age or birth month.\nOnly the server sees this."
-	name_edit.max_length = 12
+	name_edit.max_length = MAX_NAME
 	var saved := ConfigFile.new()
 	saved.load("user://settings.cfg")
 	name_edit.text = saved.get_value("last", "name", "Wizard")
@@ -687,6 +715,7 @@ func _show_lobby() -> void:
 		_button("Design wizard", Rect2(326, 262, 254, 28), _open_designer)
 	if lobby_box:
 		lobby_box.free()
+		panels.clear()      # or wizards who left would still be animated
 	lobby_box = Control.new()
 	screen.add_child(lobby_box)
 	_house_rules()
@@ -694,11 +723,10 @@ func _show_lobby() -> void:
 		var p: Dictionary = state.players[i]
 		var spot := _lobby_spot(i)
 		_wizard(p, spot, lobby_box, lobby_box)
-		_label(p.name, Rect2(spot + Vector2(36, 12), Vector2(76, 14)),
-			_colour(p), false, lobby_box)
+		_fit(_label(p.name, Rect2(spot + Vector2(0, -15), Vector2(112, 14)), _colour(p), false, lobby_box))
 		var tag := ", ".join((["you"] if p.pid == my_pid else []) + (["host"] if p.pid == state.host else []))
 		if tag:
-			_label(tag, Rect2(spot + Vector2(36, 24), Vector2(76, 14)), GREY, false, lobby_box)
+			_label(tag, Rect2(spot + Vector2(38, 10), Vector2(74, 14)), GREY, false, lobby_box)
 	_colour_picker()
 	if state.players.size() > lobby_count and lobby_count >= 0:
 		fx.sound("cast")
@@ -721,7 +749,7 @@ func _house_rules() -> void:
 				"teams": teams_box.button_pressed, "react": int(react_box.value),
 				"supply": int(supply_box.value)}), lobby_box, true)
 		return
-	_label("%s is the host and starts the duel." % _name_of(state.host), Rect2(336, 217, 234, 28), GREY, true, lobby_box)
+	_fit(_label("%s is the host and starts the duel." % _name_of(state.host), Rect2(336, 217, 234, 28), GREY, true, lobby_box))
 	supply_box.set_value_no_signal(state.house.supply)
 	react_box.set_value_no_signal(state.house.react)
 	return_box.set_pressed_no_signal(state.house.return_mana)
@@ -772,14 +800,13 @@ func _colour_picker() -> void:
 		for style in ["normal", "hover", "pressed"]:
 			b.add_theme_stylebox_override(style, box)
 		if wearers.has(n):
-			b.tooltip_text = "Worn by " + ", ".join(wearers[n])
+			b.tooltip_text = _wrap("Worn by " + ", ".join(wearers[n]))
 	var clashes := []
 	for n in wearers:
 		if wearers[n].size() > 1:
 			clashes.append(" + ".join(wearers[n]))
 	if clashes:
-		var l := _label("Same colour: " + ", ".join(clashes), Rect2(60, 289, 258, 26), RED, false, lobby_box)
-		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_fit(_label("Same colour: " + ", ".join(clashes), Rect2(60, 288, 258, 28), RED, false, lobby_box))
 
 
 func _colour(p: Dictionary) -> Color:
@@ -787,7 +814,7 @@ func _colour(p: Dictionary) -> Color:
 
 
 func _lobby_spot(i: int) -> Vector2:
-	return Vector2(72 + (i % 2) * 118, 78 + (i / 2) * 50)
+	return Vector2(72 + (i % 2) * 118, 87 + (i / 2) * 50)
 
 
 # ---- reacting to what happened ------------------------------------------
@@ -1396,7 +1423,8 @@ func _show_table() -> void:
 	if state.phase == "over":
 		win_panel = _panel(Rect2(150, 96, 340, 124), "panel_turn")
 		win_panel.visible = false
-		var l := _label("%s wins!" % state.winner, Rect2(8, 18, 162, 26), GOLD, true, win_panel)
+		var l := _fit(_label("%s wins!" % state.winner, Rect2(8, 12, 162, 34), GOLD, true, win_panel), 7)
+		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		l.scale = Vector2(2, 2)
 		_button("Back to lobby", Rect2(100, 84, 140, 26), func(): net.send({"t": "lobby"}), win_panel, true)
 
@@ -1447,16 +1475,16 @@ func _middle() -> void:
 		cast_card.visible = clock >= cast_at
 
 
-## Text on a small dark plate, centred on x.
+## Text on a small dark plate, centred on x. Shrinks rather than run into the seats.
 func _plate(text: String, at: Vector2, colour: Color, pulse := false) -> Label:
-	var wide: float = theme.default_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT_SIZE).x + 14
+	var wide := minf(theme.default_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT_SIZE).x + 14, 480)
 	var back := ColorRect.new()
 	back.color = Color(0.07, 0.05, 0.1, 0.8)
 	back.position = Vector2(roundf(at.x - wide / 2), at.y)
 	back.size = Vector2(wide, 13)
 	back.mouse_filter = MOUSE_FILTER_IGNORE
 	screen.add_child(back)
-	var l := _label(text, Rect2(0, 0, wide, 13), colour, true, back)
+	var l := _fit(_label(text, Rect2(2, 0, wide - 4, 13), colour, true, back))
 	if pulse:
 		pulses.append(l)
 	return l
@@ -1483,8 +1511,17 @@ func _log_box() -> void:
 		back.mouse_filter = MOUSE_FILTER_IGNORE
 		log_button.add_child(back)
 	log_button.tooltip_text = "Click to close" if log_open else "Click to see more"
-	var l := _label("\n".join(state.log.slice(-12 if log_open else -4)), Rect2(Vector2(5, 3), rect.size - Vector2(8, 6)),
-		Color("cfc8de"), false, log_button)
+	# The newest lines that fit. The smaller letters of the small box make room for long names.
+	var box := Rect2(Vector2(5, 3), rect.size - Vector2(8, 6))
+	var size := TEXT_SIZE if log_open else 11
+	var text := ""
+	for i in range(state.log.size() - 1, -1, -1):
+		var more: String = state.log[i] + ("\n" + text if text else "")
+		if text and _text_size(more, box.size.x, size).y > box.size.y:
+			break
+		text = more
+	var l := _label(text, box, Color("cfc8de"), false, log_button)
+	l.add_theme_font_size_override("font_size", size)
 	l.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 
 
@@ -1613,13 +1650,22 @@ func _rim(parent: Control, colour: Color, inset: float, wide: int) -> Panel:
 	return rim
 
 
-func _title_of(p: Dictionary) -> String:
-	var title: String = p.name + (" T%d" % p.team if p.team else "")
+## The name on a plaque. Team and state stay readable, so only the name itself is ever cut.
+func _name_tag(p: Dictionary, rect: Rect2, plaque: Button) -> void:
+	var tail: String = " T%d" % p.team if p.team else ""
 	if not _stands(p):
-		title += " (out)"
+		tail += " (out)"
 	elif not p.connected:
-		title += " (gone)"
-	return title
+		tail += " (gone)"
+	var l := _fit(_label(p.name + tail, rect, _seat_colour(p), false, plaque))
+	var size := l.get_theme_font_size("font_size")
+	var fits := func(text: String) -> bool:
+		return theme.default_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x <= rect.size.x
+	var short: String = p.name
+	while not fits.call(l.text) and short != "":
+		short = short.left(-1)
+		l.text = short.strip_edges() + "..." + tail
+		plaque.tooltip_text = p.name
 
 
 func _seat_colour(p: Dictionary) -> Color:
@@ -1649,7 +1695,7 @@ func _other_seat(p: Dictionary, at: Vector2) -> void:
 	var w := _wizard(p, Vector2(3, 11), b, b)
 	if not _stands(p):
 		w.modulate = Color(0.4, 0.4, 0.5, 0.6)
-	_label(_title_of(p), Rect2(5, 2, 114, 11), _seat_colour(p), false, b)
+	_name_tag(p, Rect2(5, 2, 114, 13), b)
 	_hearts(p, Vector2(38, 15), b)
 	_sprite("drop", Vector2(38, 26), b)
 	_label(str(p.mana), Rect2(48, 24, 24, 11), Color("8fdcff"), false, b)
@@ -1675,7 +1721,7 @@ func _other_seat(p: Dictionary, at: Vector2) -> void:
 
 func _my_seat(p: Dictionary) -> void:
 	var b := _plaque(p, Rect2(2, 252, 124, 104))
-	_label(_title_of(p), Rect2(5, 3, 114, 12), _seat_colour(p), false, b)
+	_name_tag(p, Rect2(5, 3, 114, 13), b)
 	_hearts(p, Vector2(6, 17), b)
 	var w := _wizard(p, Vector2(2, 34), b, b)
 	w.scale = Vector2(2, 2)
@@ -1759,7 +1805,8 @@ func _action_bar(me: Dictionary) -> void:
 	elif pend:
 		_hint("%s. Waiting for reactions..." % _pending_text(pend))
 	elif state.busy:
-		_hint("Waiting for %s to decide..." % " and ".join(state.busy.map(_name_of)))
+		_hint("Waiting for %s to decide..." % (
+			" and ".join(state.busy.map(_name_of)) if state.busy.size() < 4 else "%d wizards" % state.busy.size()))
 	elif state.turn != my_pid:
 		if selected and _anytime(defs[_card_in_hand(selected).id]):
 			_buttons([["Play", _on_play, true, _card_in_hand(selected).why != ""]])

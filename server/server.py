@@ -13,6 +13,7 @@ from rules import DATA, Game, RuleError, clean_born, clean_look
 from websocket import Socket, accept_key
 
 PROTOCOL = 3     # raise it, here and in main.gd, when old and new versions can't play together
+MAX_NAME = 24    # letters in a nickname, the same number as in main.gd
 PING = 3         # seconds between signs of life
 QUIET = 20       # seconds without an answer before someone counts as gone
 KEEP = 300       # seconds an empty lobby or match waits for somebody to come back
@@ -69,7 +70,7 @@ class Room:
                 self.clients[pid].dismiss({"t": "replaced", "msg": "You joined from another window. "
                                            "To play twice, use two names."})
         else:
-            name = str(msg.get("name", "")).strip()[:12] or "Wizard"
+            name = str(msg.get("name", "")).strip()[:MAX_NAME] or "Wizard"
             pid = game.add_player(name)
             for old in [t for t, i in self.tokens.items() if i == pid]:
                 del self.tokens[old]

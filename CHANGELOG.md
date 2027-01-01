@@ -19,12 +19,15 @@ proxy such as Caddy can sit in front.
 - Your game reconnects by itself when the connection drops in a match
 - The table says when it is waiting for someone who dropped out, and asks before removing them
 - A clear message when your game and the server are different versions
+- Nicknames can have 24 letters instead of 12. Long ones shrink to fit
 
 ### Fixed
 
 - A connection that died silently, such as lost Wi-Fi, could lock you out of your own match
 - If everybody dropped out at once, the match was lost. It now waits 5 minutes
 - Empty tick boxes were almost invisible
+- The small log hid the newest line when the lines before it were long
+- Animations in the lobby stopped when someone left it
 
 ### Changed
 
