@@ -737,7 +737,10 @@ func _send_house() -> void:
 func _copy_link() -> void:
 	var link := Address.link(login.base, login.lobby)
 	Address.copy(link)
-	await get_tree().create_timer(0.3).timeout
+	for i in 20:
+		if Address.was_copied():
+			break
+		await get_tree().create_timer(0.1).timeout
 	if not Address.was_copied():
 		_say("Copy the link from the address bar of your browser.")
 	elif Address.is_local(login.base):

@@ -59,6 +59,6 @@ static func copy(text: String) -> void:
 		DisplayServer.clipboard_set(text)
 
 
-## Ask a moment later: browsers take their time, and may refuse.
+## Ask again for a moment: browsers take their time, and may refuse.
 static func was_copied() -> bool:
 	return not in_browser() or JavaScriptBridge.eval("window.copied", true) == true
