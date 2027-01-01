@@ -4,6 +4,7 @@ extends Control
 const Art := preload("res://scripts/art.gd")
 const Wizard := preload("res://scripts/wizard.gd")
 const Designer := preload("res://scripts/designer.gd")
+const Address := preload("res://scripts/address.gd")
 const Net := preload("res://scripts/net.gd")
 const Fx := preload("res://scripts/fx.gd")
 const Hearts := preload("res://scripts/hearts.gd")
@@ -48,12 +49,12 @@ var shown := ""
 var lobby_box: Control
 var lobby_count := -1
 var toast: Label
-var login := {}        # what was typed on the title screen, for reconnecting
+var login := {}        # name, password, base, lobby: what it takes to get back in
 var offline: Control   # shown over the table while the connection is down
 var offline_text: Label
 var name_edit: LineEdit
 var host_edit: LineEdit
-var port_edit: LineEdit
+var enter: Button
 var pass_edit: LineEdit
 var supply_box: SpinBox
 var teams_box: CheckBox
@@ -116,6 +117,7 @@ func _ready() -> void:
 	net.connected.connect(_on_connected)
 	net.disconnected.connect(_on_disconnected)
 	net.message.connect(_on_message)
+	net.overslept.connect(func(): last_fx = -1)      # don't play minutes of animations at once
 
 	backdrop = Control.new()
 	backdrop.mouse_filter = MOUSE_FILTER_IGNORE
@@ -456,44 +458,62 @@ func _show_connect() -> void:
 	flashes.tooltip_text = "Untick it if bright flashes bother you.\nOnly changes what you see."
 	flashes.toggled.connect(func(_on): _toggle_flashes())
 	screen.add_child(flashes)
-	var fields := [["Name", "Wizard"], ["Server", "127.0.0.1"], ["Port", "7777"], ["Password", ""], ["Born", ""]]
-	var edits: Array[LineEdit] = []
+	# In a browser the server is the one the page came from.
+	var fields := ["Name", "Server", "Password", "Born"]
+	var edits := {}
 	for i in fields.size():
-		_label(fields[i][0], Rect2(138, 118 + i * 28, 60, 14))
+		_label(fields[i], Rect2(138, 125 + i * 31, 60, 14))
 		var e := LineEdit.new()
-		e.position = Vector2(200, 112 + i * 28)
+		e.position = Vector2(200, 119 + i * 31)
 		e.size = Vector2(176, 22)
-		e.text = fields[i][1]
 		screen.add_child(e)
-		edits.append(e)
-	name_edit = edits[0]
-	host_edit = edits[1]
-	port_edit = edits[2]
-	pass_edit = edits[3]
+		edits[fields[i]] = e
+	name_edit = edits.Name
+	host_edit = edits.Server
+	pass_edit = edits.Password
+	born_edit = edits.Born
+	host_edit.placeholder_text = "address or lobby link"
+	host_edit.tooltip_text = "Paste the link somebody sent you to join their lobby,\nor enter the address of a server to open a new one."
 	pass_edit.secret = true
-	pass_edit.placeholder_text = "if the server has one"
-	born_edit = edits[4]
+	pass_edit.tooltip_text = "Some servers only let you open a lobby with a password."
 	born_edit.placeholder_text = "MM/YYYY"
 	born_edit.max_length = 7
 	born_edit.tooltip_text = "Some curses hit by age or birth month.\nOnly the server sees this."
 	name_edit.max_length = 12
 	var saved := ConfigFile.new()
-	if saved.load("user://settings.cfg") == OK:
-		name_edit.text = saved.get_value("last", "name", "Wizard")
-		host_edit.text = saved.get_value("last", "host", "127.0.0.1")
-		port_edit.text = saved.get_value("last", "port", "7777")
-		pass_edit.text = saved.get_value("last", "password", "")
-		born_edit.text = saved.get_value("last", "born", "")
-	_button("Enter the tower", Rect2(200, 258, 176, 24), func():
-		if _born().is_empty():
-			_say("Enter your birth month and year, like 04/1995. Some curses need it.")
-			return
-		_say("Connecting...")
-		login = {"name": name_edit.text, "host": host_edit.text.strip_edges(), "port": port_edit.text,
-			"password": pass_edit.text, "born": born_edit.text}
-		born = _born()
-		_save("last", login)
-		net.open(login.host, int(login.port)), null, true)
+	saved.load("user://settings.cfg")
+	name_edit.text = saved.get_value("last", "name", "Wizard")
+	host_edit.text = saved.get_value("last", "server", "127.0.0.1")
+	pass_edit.text = saved.get_value("last", "password", "")
+	born_edit.text = saved.get_value("last", "born", "")
+	if Address.in_browser():
+		host_edit.text = Address.page()
+		host_edit.editable = false
+	enter = _button("", Rect2(200, 256, 176, 24), _enter, null, true)
+	host_edit.text_changed.connect(func(_t): _sync_enter())
+	_sync_enter()
+
+
+## With a link you join a lobby, with just an address you open one.
+func _sync_enter() -> void:
+	var joining: bool = Address.read(host_edit.text).lobby != ""
+	enter.text = "Join the lobby" if joining else "Open a lobby"
+	pass_edit.editable = not joining
+	pass_edit.placeholder_text = "not needed with a link" if joining else "if the server has one"
+
+
+func _enter() -> void:
+	if _born().is_empty():
+		_say("Enter your birth month and year, like 04/1995. Some curses need it.")
+		return
+	_say("Connecting...")
+	login = Address.read(host_edit.text)
+	login.name = name_edit.text
+	login.password = pass_edit.text
+	born = _born()
+	_save("last", {"name": login.name, "password": login.password, "born": born_edit.text,
+		"server": host_edit.text.strip_edges()})
+	net.open(Address.socket(login.base))
 
 
 ## [year, month], or empty if the box does not hold a sensible date.
@@ -514,25 +534,25 @@ func _on_look_chosen(chosen: Dictionary) -> void:
 	look = chosen
 	_save("last", {"look": look})
 	if state.is_empty():
-		var typed := [name_edit.text, host_edit.text, port_edit.text, born_edit.text, pass_edit.text]
+		var typed := [name_edit.text, host_edit.text, born_edit.text, pass_edit.text]
 		_show_connect()
 		name_edit.text = typed[0]
 		host_edit.text = typed[1]
-		port_edit.text = typed[2]
-		born_edit.text = typed[3]
-		pass_edit.text = typed[4]
+		born_edit.text = typed[2]
+		pass_edit.text = typed[3]
+		_sync_enter()
 	else:
 		net.send({"t": "look", "look": look})
 
 
 func _token_key() -> String:
-	return "%s:%s:%s" % [login.host, login.port, login.name]
+	return "%s %s" % [Address.link(login.base, login.lobby), login.name]
 
 
 func _on_connected() -> void:
 	var saved := ConfigFile.new()
 	saved.load("user://settings.cfg")
-	net.send({"t": "join", "protocol": PROTOCOL, "name": login.name, "password": login.password,
+	net.send({"t": "join", "protocol": PROTOCOL, "name": login.name, "password": login.password, "lobby": login.lobby,
 		"look": look, "born": born, "token": saved.get_value("tokens", _token_key(), "")})
 
 
@@ -549,7 +569,7 @@ func _on_disconnected(reason: String) -> void:
 		offline.show()
 	await get_tree().create_timer(RETRY).timeout
 	if offline.visible:
-		net.open(login.host, int(login.port))
+		net.open(Address.socket(login.base))
 
 
 func _leave_table(reason: String) -> void:
@@ -567,6 +587,11 @@ func _on_message(msg: Dictionary) -> void:
 				_leave_table("The server runs a different version of the game.")
 				return
 			offline.hide()
+			login.lobby = msg.lobby
+			var link := Address.link(login.base, login.lobby)
+			_save("last", {"server": link})      # the way back in after a crash
+			if Address.in_browser():
+				Address.set_page(link)
 			my_pid = msg.pid
 			defs = msg.defs
 			last_fx = -1
@@ -574,6 +599,10 @@ func _on_message(msg: Dictionary) -> void:
 		"error":
 			if state.is_empty() or offline.visible:   # refused at the door, e.g. game already running
 				net.close()
+				if msg.get("closed"):      # the link is dead, so offer a new lobby
+					_save("last", {"server": login.base})
+					if Address.in_browser():
+						Address.set_page(login.base)
 				_leave_table(msg.msg)
 			else:
 				_say(msg.msg)
@@ -620,6 +649,7 @@ func _show_lobby() -> void:
 		_new_screen("lobby")
 		_title("THE LOBBY", 16, 3)
 		_panel(Rect2(60, 62, 250, 224))
+		_button("Copy the link for your friends", Rect2(60, 316, 250, 24), _copy_link)
 		_panel(Rect2(326, 62, 254, 192))
 		_label("House rules", Rect2(340, 72, 90, 14), GOLD)
 		_label("Mana pool", Rect2(340, 95, 90, 14))
@@ -704,6 +734,18 @@ func _send_house() -> void:
 			"react": int(react_box.value), "supply": int(supply_box.value)})
 
 
+func _copy_link() -> void:
+	var link := Address.link(login.base, login.lobby)
+	Address.copy(link)
+	await get_tree().create_timer(0.3).timeout
+	if not Address.was_copied():
+		_say("Copy the link from the address bar of your browser.")
+	elif Address.is_local(login.base):
+		_say("Copied, but it only works on this PC. Connect with the server's own address first.")
+	else:
+		_say("Copied: " + link)
+
+
 ## Your colour, one click away, and a word of warning when somebody else wears it too.
 func _colour_picker() -> void:
 	var wearers := {}      # colour number -> names
@@ -733,7 +775,7 @@ func _colour_picker() -> void:
 		if wearers[n].size() > 1:
 			clashes.append(" + ".join(wearers[n]))
 	if clashes:
-		var l := _label("Same colour: " + ", ".join(clashes), Rect2(60, 292, 258, 60), RED, false, lobby_box)
+		var l := _label("Same colour: " + ", ".join(clashes), Rect2(60, 289, 258, 26), RED, false, lobby_box)
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 

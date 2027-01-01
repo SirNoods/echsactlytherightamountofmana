@@ -6,7 +6,11 @@ A small wizard card game for 2 to 8 friends. Godot client, Python server.
 
 ## Play
 
-Get the newest version from
+If a friend sent you a link to a lobby, open it: the game runs in the browser, on a computer with
+a keyboard and mouse. There is also a desktop version, which joins the same lobbies: paste the
+link into its Server box.
+
+Get the newest desktop version from
 [Releases](https://github.com/SirNoods/echsactlytherightamountofmana/releases):
 
 - **Windows:** unzip the `windows.zip` and run the exe. It is not signed, so Windows may warn
@@ -16,25 +20,40 @@ Get the newest version from
 - **NixOS:** use the flake, see below. The AppImage and the plain binary won't start there
   without extra setup.
 
-Everyone in a match needs the same version, and so does the server.
+The desktop version has to match the server's. Browsers always get the right one.
 
 ## Host
 
-One person runs the server. It hosts one game at a time and only needs Python 3.11+:
-unzip `server.zip` from the release and run `python3 server.py`.
+One person runs the server. It only needs Python 3.11+: unzip `server.zip` from the release and
+run `python3 server.py`. It serves the browser version and the matches on one port, 7777.
 
-To play over the internet, forward TCP 7777 or use a VPN such as Tailscale.
+1. Open the server's address in a browser, such as `http://192.168.1.20:7777` on your own network,
+   or enter it in the desktop version. Press "Open a lobby".
+2. Press "Copy the link for your friends" and send it to them. Whoever opens it is in your lobby.
 
-To keep strangers out, put a password in a text file and start the server with it. Everyone
-types the same password on the title screen:
+Each lobby has its own link, and up to 50 can run side by side. Whoever has been in a lobby longest
+is its host: only they can change the house rules and start the match. If they leave, the next one
+takes over. An empty lobby closes after 5 minutes.
+
+### Over the internet
+
+Put a reverse proxy with HTTPS in front. With [Caddy](https://caddyserver.com) this is all it
+takes, and it gets the certificate by itself:
+
+    game.example.com {
+        reverse_proxy 127.0.0.1:7777
+    }
+
+Start the server with `--host 127.0.0.1` then, so that it can only be reached through Caddy.
+
+To keep strangers from using your server, put a password in a text file:
 
     python3 server.py --password-file password.txt
 
-Traffic is unencrypted, so use a password you don't use anywhere else. Each player's game
-remembers it in plain text in its settings.
-
-The player who has been in the lobby longest is the host: only they can change the house rules
-and start the match. If they leave, the next one takes over.
+It is only needed to open a lobby. The links hold a random code and let your friends in without it,
+so send them to nobody else. The server never lists its lobbies and asks search engines to stay
+away, but the names of HTTPS sites are public, so somebody may still find the title screen.
+Each player's game remembers the password in plain text, so don't reuse an important one.
 
 ### Leave it running on a Linux server
 
@@ -90,6 +109,15 @@ Add `/v0.1.0-beta.1` to the end of the url to stay on one release. Then, in the 
       };
     }
 
+Behind Caddy on the same host, leave `openFirewall` out and use this instead:
+
+      services.echsactlytherightamountofmana = {
+        enable = true;
+        address = "127.0.0.1";
+        passwordFile = "/var/lib/secrets/wizard-password";
+      };
+      services.caddy.virtualHosts."game.example.com".extraConfig = "reverse_proxy 127.0.0.1:7777";
+
 `overlays.default` adds the same packages as `pkgs.echsactlytherightamountofmana` and
 `pkgs.echsactlytherightamountofmana-server`.
 On other distros with Nix installed the client may crash at startup because it cannot find your
@@ -98,7 +126,7 @@ graphics driver. Use the AppImage there instead.
 ## Work on it
 
     nix develop                    # Godot and Python, or install them yourself
-    python server/server.py
+    python server/server.py        # add --web build/web for the browser version, after a build
     godot4 --path client           # or open client/project.godot in the editor and press F5
     tools/build.sh                 # all the release files, into dist/
 
@@ -138,7 +166,7 @@ Actions > Announce on Discord posts a release again.
 - If someone's connection drops, their game tries to get back in by itself. After a crash or a
   restart they can rejoin with the same name from the same PC. Until then the match waits when it
   is their move, or anyone can click their panel to remove them for good.
-- If everybody drops out, the match is kept for 5 minutes.
+- If everybody drops out, the lobby and its match are kept for 5 minutes.
 
 Where the card list left room, the game does this:
 

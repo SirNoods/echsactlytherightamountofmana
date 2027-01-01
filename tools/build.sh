@@ -24,13 +24,13 @@ if [ ! -x "$godot" ]; then
   unzip -qo "$cache/godot.zip" -d "$cache"
   rm "$cache/godot.zip"
 fi
-if [ ! -f "$templates/version.txt" ]; then
+if [ ! -f "$templates/web_nothreads_release.zip" ]; then
   fetch "$releases/Godot_v$GODOT-stable_export_templates.tpz" \
     b8469c093e25fab3b78c8e3e12474cd962550116ba363eac7bb83adc9c730c78 "$cache/templates.tpz"
-  # Only these of the 1.3 GB are needed. version.txt goes last, as it marks the set complete.
+  # Only these of the 1.3 GB are needed. The web one goes last, as it marks the set complete.
   unzip -qoj "$cache/templates.tpz" templates/linux_release.x86_64 \
-    'templates/windows_release_x86_64*' -d "$templates"
-  unzip -qoj "$cache/templates.tpz" templates/version.txt -d "$templates"
+    'templates/windows_release_x86_64*' templates/version.txt -d "$templates"
+  unzip -qoj "$cache/templates.tpz" templates/web_nothreads_release.zip -d "$templates"
   rm "$cache/templates.tpz"
 fi
 fetch https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
@@ -41,7 +41,7 @@ chmod +x "$cache/appimagetool"
 
 version=$(sed -n 's/^config\/version="\(.*\)"/\1/p' client/project.godot)
 rm -rf build dist
-mkdir -p build dist
+mkdir -p build/web dist
 
 run_godot() {  # Godot can report an error and still exit with 0
   "$godot" --headless "$@" 2>&1 | tee build/godot.log
@@ -53,13 +53,17 @@ run_godot() {  # Godot can report an error and still exit with 0
 run_godot --path client --import
 run_godot --path client --export-release Linux
 run_godot --path client --export-release Windows
+run_godot --path client --export-release Web
+# A third of the size. The server sends these on as they are.
+gzip -9n build/web/index.{wasm,pck,js}
 build/echsactlytherightamountofmana.x86_64 --headless --quit-after 30 2>&1 | tee build/godot.log
 if grep -qE 'SCRIPT ERROR|^ERROR' build/godot.log; then exit 1; fi
 
 name=echsactlytherightamountofmana-$version
 (cd build && zip -q "../dist/$name-windows.zip" echsactlytherightamountofmana.exe)
 tar -C build -czf "dist/$name-linux.tar.gz" echsactlytherightamountofmana.x86_64
-(cd server && zip -q "../dist/$name-server.zip" server.py rules.py cards.json)
+(cd server && zip -q "../dist/$name-server.zip" server.py websocket.py rules.py cards.json)
+(cd build && zip -qr "../dist/$name-server.zip" web)
 
 app=build/AppDir
 install -Dm755 build/echsactlytherightamountofmana.x86_64 $app/usr/bin/echsactlytherightamountofmana

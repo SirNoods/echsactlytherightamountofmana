@@ -13,8 +13,35 @@
       packagesFor = pkgs: rec {
         server = pkgs.writeShellApplication {
           name = "echsactlytherightamountofmana-server";
-          text = ''exec ${pkgs.python3}/bin/python3 ${./server}/server.py "$@"'';
+          text = ''exec ${pkgs.python3}/bin/python3 ${./server}/server.py --web ${web} "$@"'';
         };
+        # The browser version. Godot and its web template must be the same version, and the template
+        # sits in a 1.3 GB archive, so this takes only its 10 MB out of that.
+        webTemplate = pkgs.fetchurl {
+          name = "godot-4.8-web-template.zip";
+          url = "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz";
+          curlOptsList = [ "--header" "Range: bytes=1123487587-1133176437" ];
+          downloadToTemp = true;
+          nativeBuildInputs = [ pkgs.python3 ];
+          postFetch = ''
+            python3 -c 'import sys, zlib; sys.stdout.buffer.write(zlib.decompress(sys.stdin.buffer.read(), -15))' \
+              < $downloadedFile > $out
+          '';
+          hash = "sha256-209LG2Y1P34z4PGQ3C5gjlCXChmV6K2WKOjShS5XEFo=";
+        };
+        web = pkgs.runCommand "echsactlytherightamountofmana-web-${version}" {
+          nativeBuildInputs = [ pkgs.godot_4_8 ];
+        } ''
+          export HOME=$TMPDIR
+          templates=$HOME/.local/share/godot/export_templates/${lib.replaceStrings [ "-" ] [ "." ] pkgs.godot_4_8.version}
+          mkdir -p "$templates" $out
+          cp ${webTemplate} "$templates/web_nothreads_release.zip"
+          cp -r ${./client} client; chmod -R u+w client
+          godot4 --headless --path client --import
+          godot4 --headless --path client --export-release Web $out/index.html
+          test -s $out/index.wasm -a -s $out/index.pck
+          gzip -9n $out/index.{wasm,pck,js}
+        '';
         # The game data is built once, so launching is quick and several clients can run at once.
         data = pkgs.runCommand "echsactlytherightamountofmana-${version}.pck" { nativeBuildInputs = [ pkgs.godot_4 ]; } ''
           export HOME=$TMPDIR
@@ -45,7 +72,7 @@
       nixosModules.default = import ./packaging/module.nix self;
 
       checks = forAll (pkgs: {
-        inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) client;
+        inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) client server;
         tests = pkgs.runCommand "echsactlytherightamountofmana-tests" { nativeBuildInputs = [ pkgs.python3 ]; } ''
           cp ${./server}/* .
           python3 -m unittest
