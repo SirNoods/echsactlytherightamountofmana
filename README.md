@@ -1,6 +1,6 @@
-# Echsactlytherightamountofmana
+# <img src=".github/logo.png" alt="Echsactlytherightamountofmana" width="640">
 
-(Yes, with a lizard in it: "Echsen" is German for lizards.)
+That reads Echsactlytherightamountofmana. "Echsen" is German for lizards.
 
 A small wizard card game for 2 to 8 friends. Godot client, Python server.
 

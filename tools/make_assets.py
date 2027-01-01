@@ -9,7 +9,7 @@ import random
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 OUT = Path(__file__).resolve().parent.parent / "client" / "assets"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -1469,3 +1469,24 @@ a.flat(a.mask(("o", (46, 8, 4))), LIZARD[0])
 a.flat(a.mask(("o", (46, 8, 3))), GOLD[4])
 a.flat(a.mask(box(47, 6, 48, 9)), INK)
 a.save("echse")
+
+# The title as a picture for the README, outlined so it reads on light and dark pages.
+font = ImageFont.truetype(OUT / "jersey15.ttf", 26)
+im = Image.new("1", (300, 28))
+d = ImageDraw.Draw(im)
+d.fontmode = "1"
+d.text((2, 2), "actlytherightamountofmana", fill=1, font=font)
+im = im.crop((0, 0, im.getbbox()[2] + 2, 28))
+text = np.array(im.resize((im.width * 3, im.height * 3), Image.NEAREST))
+text = np.pad(text, ((34, 12), (a.w * 3 + 4, 12)))
+drop = shift(shift(text, 6, 0), 6, 1)
+edge = text | drop
+for axis in (0, 1):
+    edge = edge | shift(edge, 3, axis) | shift(edge, -3, axis)
+logo = np.zeros((*text.shape, 4), np.uint8)
+for m, col in ((edge, INK), (drop, rgb("#7a2230")), (text, rgb("#ffd84a"))):
+    logo[m] = (*col, 255)
+logo = Image.fromarray(logo)
+lizard = a.image().resize((a.w * 3, a.h * 3), Image.NEAREST)
+logo.alpha_composite(lizard, (0, 34 + 10 * 6 - lizard.height + 3))
+logo.crop(logo.getbbox()).save(OUT.parent.parent / ".github" / "logo.png")
