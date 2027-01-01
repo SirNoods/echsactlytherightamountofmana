@@ -1,0 +1,13 @@
+name: Build the game
+description: Builds every release file into dist/
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cache/tmm-build
+          ~/.local/share/godot/export_templates
+        key: tmm-build-${{ hashFiles('tools/build.sh') }}
+    - run: tools/build.sh
+      shell: bash
