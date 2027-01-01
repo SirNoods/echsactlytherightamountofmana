@@ -53,20 +53,20 @@ run_godot() {  # Godot can report an error and still exit with 0
 run_godot --path client --import
 run_godot --path client --export-release Linux
 run_godot --path client --export-release Windows
-build/too-much-mana.x86_64 --headless --quit-after 30 2>&1 | tee build/godot.log
+build/echsactlytherightamountofmana.x86_64 --headless --quit-after 30 2>&1 | tee build/godot.log
 if grep -qE 'SCRIPT ERROR|^ERROR' build/godot.log; then exit 1; fi
 
-name=too-much-mana-$version
-(cd build && zip -q "../dist/$name-windows.zip" too-much-mana.exe)
-tar -C build -czf "dist/$name-linux.tar.gz" too-much-mana.x86_64
+name=echsactlytherightamountofmana-$version
+(cd build && zip -q "../dist/$name-windows.zip" echsactlytherightamountofmana.exe)
+tar -C build -czf "dist/$name-linux.tar.gz" echsactlytherightamountofmana.x86_64
 (cd server && zip -q "../dist/$name-server.zip" server.py rules.py cards.json)
 
 app=build/AppDir
-install -Dm755 build/too-much-mana.x86_64 $app/usr/bin/too-much-mana
-install -Dm644 packaging/too-much-mana.desktop $app/too-much-mana.desktop
-install -Dm644 client/icon.png $app/too-much-mana.png
-ln -s too-much-mana.png $app/.DirIcon
-ln -s usr/bin/too-much-mana $app/AppRun
+install -Dm755 build/echsactlytherightamountofmana.x86_64 $app/usr/bin/echsactlytherightamountofmana
+install -Dm644 packaging/echsactlytherightamountofmana.desktop $app/echsactlytherightamountofmana.desktop
+install -Dm644 client/icon.png $app/echsactlytherightamountofmana.png
+ln -s echsactlytherightamountofmana.png $app/.DirIcon
+ln -s usr/bin/echsactlytherightamountofmana $app/AppRun
 ARCH=x86_64 "$cache/appimagetool" --appimage-extract-and-run --no-appstream \
   --runtime-file "$cache/appimage-runtime" $app "dist/$name-x86_64.AppImage"
 

@@ -1,10 +1,10 @@
 self:
 { config, lib, pkgs, ... }:
 let
-  cfg = config.services.too-much-mana;
+  cfg = config.services.echsactlytherightamountofmana;
 in {
-  options.services.too-much-mana = {
-    enable = lib.mkEnableOption "the Too Much Mana game server";
+  options.services.echsactlytherightamountofmana = {
+    enable = lib.mkEnableOption "the Echsactlytherightamountofmana game server";
     package = lib.mkOption {
       type = lib.types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.server;
@@ -30,8 +30,8 @@ in {
 
   config = lib.mkIf cfg.enable {
     networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ cfg.port ];
-    systemd.services.too-much-mana = {
-      description = "Too Much Mana game server";
+    systemd.services.echsactlytherightamountofmana = {
+      description = "Echsactlytherightamountofmana game server";
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
       serviceConfig = {

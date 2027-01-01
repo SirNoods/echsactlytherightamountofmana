@@ -1,4 +1,6 @@
-# Too Much Mana
+# Echsactlytherightamountofmana
+
+(Yes, with a lizard in it: "Echsen" is German for lizards.)
 
 A small wizard card game for 2 to 8 friends. Godot client, Python server.
 
@@ -33,7 +35,7 @@ Try it without installing anything:
 
 Or add it to the flake of your own hosts:
 
-    inputs.too-much-mana = {
+    inputs.echsactlytherightamountofmana = {
       url = "github:SirNoods/echsactlytherightamountofmana";
       inputs.nixpkgs.follows = "nixpkgs";    # optional, needs Godot 4.3+
     };
@@ -42,19 +44,20 @@ Add `/v0.1.0-beta.1` to the end of the url to stay on one release. Then, in the 
 (with `inputs` passed in through `specialArgs`):
 
     { inputs, pkgs, ... }: {
-      # The game, on a PC you play on. The command is tmm-client.
+      # The game, on a PC you play on. The command is echsactlytherightamountofmana.
       environment.systemPackages =
-        [ inputs.too-much-mana.packages.${pkgs.stdenv.hostPlatform.system}.client ];
+        [ inputs.echsactlytherightamountofmana.packages.${pkgs.stdenv.hostPlatform.system}.client ];
 
       # The server, on the host that should run it.
-      imports = [ inputs.too-much-mana.nixosModules.default ];
-      services.too-much-mana = {
+      imports = [ inputs.echsactlytherightamountofmana.nixosModules.default ];
+      services.echsactlytherightamountofmana = {
         enable = true;
         openFirewall = true;    # port 7777, change it with "port"
       };
     }
 
-`overlays.default` adds the same packages as `pkgs.too-much-mana` and `pkgs.too-much-mana-server`.
+`overlays.default` adds the same packages as `pkgs.echsactlytherightamountofmana` and
+`pkgs.echsactlytherightamountofmana-server`.
 On other distros with Nix installed the client may crash at startup because it cannot find your
 graphics driver. Use the AppImage there instead.
 
