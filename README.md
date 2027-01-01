@@ -6,7 +6,11 @@ A small wizard card game for 2 to 8 friends. Godot client, Python server.
 
 ## Play
 
-Get the newest version from
+If a friend sent you a link to a lobby, open it: the game runs in the browser, on a computer with
+a keyboard and mouse. There is also a desktop version, which joins the same lobbies: paste the
+link into its Server box.
+
+Get the newest desktop version from
 [Releases](https://github.com/SirNoods/echsactlytherightamountofmana/releases):
 
 - **Windows:** unzip the `windows.zip` and run the exe. It is not signed, so Windows may warn
@@ -16,15 +20,62 @@ Get the newest version from
 - **NixOS:** use the flake, see below. The AppImage and the plain binary won't start there
   without extra setup.
 
-Everyone in a match needs the same version, and so does the server.
+The desktop version has to match the server's. Browsers always get the right one.
 
 ## Host
 
-One person runs the server. It hosts one game at a time and only needs Python 3.11+:
-unzip `server.zip` from the release and run `python3 server.py`.
+One person runs the server. It only needs Python 3.11+: unzip `server.zip` from the release and
+run `python3 server.py`. It serves the browser version and the matches on one port, 7777.
 
-To play over the internet, forward TCP 7777 or use a VPN such as Tailscale.
-Traffic is unencrypted and there is no password, so anyone who finds the port can join.
+1. Open the server's address in a browser, such as `http://192.168.1.20:7777` on your own network,
+   or enter it in the desktop version. Press "Open a lobby".
+2. Press "Copy the link for your friends" and send it to them. Whoever opens it is in your lobby.
+
+Each lobby has its own link, and up to 50 can run side by side. Whoever has been in a lobby longest
+is its host: only they can change the house rules and start the match. If they leave, the next one
+takes over. An empty lobby closes after 5 minutes.
+
+### Over the internet
+
+Put a reverse proxy with HTTPS in front. With [Caddy](https://caddyserver.com) this is all it
+takes, and it gets the certificate by itself:
+
+    game.example.com {
+        reverse_proxy 127.0.0.1:7777
+    }
+
+Start the server with `--host 127.0.0.1` then, so that it can only be reached through Caddy.
+
+To keep strangers from using your server, put a password in a text file:
+
+    python3 server.py --password-file password.txt
+
+It is only needed to open a lobby. The links hold a random code and let your friends in without it,
+so send them to nobody else. The server never lists its lobbies and asks search engines to stay
+away, but the names of HTTPS sites are public, so somebody may still find the title screen.
+Each player's game remembers the password in plain text, so don't reuse an important one.
+
+### Leave it running on a Linux server
+
+With `server.zip` unzipped to `/opt/wizards` and the password in `/etc/wizards-password`
+(`chmod 600` is fine), save this as `/etc/systemd/system/wizards.service`:
+
+    [Unit]
+    Description=Echsactlytherightamountofmana server
+    After=network.target
+
+    [Service]
+    ExecStart=/usr/bin/python3 /opt/wizards/server.py --password-file %d/password
+    LoadCredential=password:/etc/wizards-password
+    DynamicUser=yes
+    Restart=on-failure
+
+    [Install]
+    WantedBy=multi-user.target
+
+Then run `sudo systemctl enable --now wizards`. It starts again after a reboot. This needs
+systemd 250 or newer, so Ubuntu 24.04 or Debian 12. After an update of the files or the password,
+run `sudo systemctl restart wizards`.
 
 ## Nix
 
@@ -53,8 +104,19 @@ Add `/v0.1.0-beta.1` to the end of the url to stay on one release. Then, in the 
       services.echsactlytherightamountofmana = {
         enable = true;
         openFirewall = true;    # port 7777, change it with "port"
+        # Optional. A string, not a path, or the password ends up in the Nix store.
+        passwordFile = "/var/lib/secrets/wizard-password";
       };
     }
+
+Behind Caddy on the same host, leave `openFirewall` out and use this instead:
+
+      services.echsactlytherightamountofmana = {
+        enable = true;
+        address = "127.0.0.1";
+        passwordFile = "/var/lib/secrets/wizard-password";
+      };
+      services.caddy.virtualHosts."game.example.com".extraConfig = "reverse_proxy 127.0.0.1:7777";
 
 `overlays.default` adds the same packages as `pkgs.echsactlytherightamountofmana` and
 `pkgs.echsactlytherightamountofmana-server`.
@@ -64,7 +126,7 @@ graphics driver. Use the AppImage there instead.
 ## Work on it
 
     nix develop                    # Godot and Python, or install them yourself
-    python server/server.py
+    python server/server.py        # add --web build/web for the browser version, after a build
     godot4 --path client           # or open client/project.godot in the editor and press F5
     tools/build.sh                 # all the release files, into dist/
 
@@ -101,8 +163,10 @@ Actions > Announce on Discord posts a release again.
   has all the time they need, others a few seconds (set in the lobby).
 - Heal and Greater Heal take effect at once, nobody is asked.
 - For a curse, only wizards it can hit are asked.
-- If someone disconnects, they can rejoin with the same name from the same PC,
-  or anyone can click their panel to remove them.
+- If someone's connection drops, their game tries to get back in by itself. After a crash or a
+  restart they can rejoin with the same name from the same PC. Until then the match waits when it
+  is their move, or anyone can click their panel to remove them for good.
+- If everybody drops out, the lobby and its match are kept for 5 minutes.
 
 Where the card list left room, the game does this:
 
@@ -133,7 +197,8 @@ a small one is 1 mana, a large purple one 50. Click the log in the corner to enl
 Hover a card or a small icon to read its full text. Click a glowing Glove or Mirror
 icon to use it. Mouse for everything, plus Space to drink and Escape to cancel a spell.
 F11 toggles fullscreen (sharpest at 720p, 1440p and 4K).
-The speaker button mutes the sound on your own PC.
+The speaker button mutes the sound on your own PC, and the lightning button turns off the
+bright flashes of spells (also on the title screen).
 
 ## Your wizard
 

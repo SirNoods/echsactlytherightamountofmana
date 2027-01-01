@@ -62,6 +62,7 @@ class Game:
         self._next_uid = 0
         self._fx_n = 0
         self._pend_n = 0
+        self.house = {"supply": data["mana_pool"], "react": 5, "return_mana": True, "teams": False}
         self._clear()
 
     def _clear(self):
@@ -90,6 +91,22 @@ class Game:
 
     def remove_player(self, pid):
         self.players = [p for p in self.players if p.pid != pid]
+
+    @property
+    def host(self):
+        """Whoever has been here longest. A host who drops out of a match and returns gets it back."""
+        return next((p.pid for p in self.players if p.connected), 0)
+
+    def set_house(self, pid, msg):
+        """The house rules as the host has them, so that everyone in the lobby can see them."""
+        if pid != self.host:
+            raise RuleError("Only the host can do that.")
+        if self.phase != "lobby":
+            raise RuleError("A game is already running.")
+        new = {**self.house, **{k: msg[k] for k in self.house if k in msg}}
+        self.house = {"supply": max(0, min(999, int(new["supply"]))),
+                      "react": max(0, min(30, int(new["react"]))),
+                      "return_mana": bool(new["return_mana"]), "teams": bool(new["teams"])}
 
     def start(self, supply=None, return_mana=True, teams=False, react=5):
         n = len(self.players)
@@ -1040,7 +1057,7 @@ class Game:
         def shown(card):
             return {"uid": card["uid"], "id": card["id"]}
         return {
-            "t": "state", "phase": self.phase, "you": pid,
+            "t": "state", "phase": self.phase, "you": pid, "host": self.host, "house": self.house,
             "turn": self.current.pid if self.phase == "playing" else 0,
             "supply": self.supply, "deck": len(self.deck), "react": self.react,
             "event": self.event, "pending": pend, "winner": self.winner,

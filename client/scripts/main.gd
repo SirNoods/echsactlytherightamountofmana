@@ -4,6 +4,7 @@ extends Control
 const Art := preload("res://scripts/art.gd")
 const Wizard := preload("res://scripts/wizard.gd")
 const Designer := preload("res://scripts/designer.gd")
+const Address := preload("res://scripts/address.gd")
 const Net := preload("res://scripts/net.gd")
 const Fx := preload("res://scripts/fx.gd")
 const Hearts := preload("res://scripts/hearts.gd")
@@ -19,11 +20,15 @@ const GOLD := Color("ffd84a")
 const GREY := Color("a29ab4")
 const RED := Color("ff8a75")
 const TEXT_SIZE := 13    # the font lines up with the art pixels at this size
+const SMALLEST := 9       # long names shrink to this size before they are cut short
+const MAX_NAME := 24     # the same number as in server.py
 const DECK_POS := Vector2(186, 88)
 const DISCARD_POS := Vector2(222, 88)   # where thrown away cards vanish
 const POOL_POS := Vector2(320, 144)     # middle of the foot of the heap
 const EVENT_POS := Vector2(386, 76)
 const CAST_POS := Vector2(374, 68)      # the spell people are reacting to
+const PROTOCOL := 3      # the same number as in server.py
+const RETRY := 3.0       # seconds between attempts to get back into a match
 const MAX_LAG := 1.8                    # seconds the show may trail behind the game
 const CANDLES := [Vector2(156, 48), Vector2(484, 48)]
 
@@ -46,19 +51,29 @@ var shown := ""
 var lobby_box: Control
 var lobby_count := -1
 var toast: Label
+var login := {}        # name, password, base, lobby: what it takes to get back in
+var offline: Control   # shown over the table while the connection is down
+var offline_text: Label
 var name_edit: LineEdit
 var host_edit: LineEdit
-var port_edit: LineEdit
+var enter: Button
+var pass_edit: LineEdit
 var supply_box: SpinBox
 var teams_box: CheckBox
 var return_box: CheckBox
 var confirm: Control
+var confirm_title: Label
+var confirm_text: Label
+var confirm_yes: Button
+var confirm_no: Button
+var confirm_action: Callable
 var rule_box: Control
 var rule_edit: LineEdit
 var born_edit: LineEdit
 var react_box: SpinBox
 var designer: Control
 var look := {}
+var born := []         # [year, month]
 
 # Animation state that survives screen rebuilds.
 var clock := 0.0
@@ -104,6 +119,7 @@ func _ready() -> void:
 	net.connected.connect(_on_connected)
 	net.disconnected.connect(_on_disconnected)
 	net.message.connect(_on_message)
+	net.overslept.connect(func(): last_fx = -1)      # don't play minutes of animations at once
 
 	backdrop = Control.new()
 	backdrop.mouse_filter = MOUSE_FILTER_IGNORE
@@ -133,6 +149,7 @@ func _ready() -> void:
 	add_child(toast)
 	_make_confirm()
 	_make_rule_box()
+	_make_offline()
 
 	designer = Designer.new()
 	designer.main = self
@@ -144,6 +161,7 @@ func _ready() -> void:
 	var saved := ConfigFile.new()
 	if saved.load("user://settings.cfg") == OK:
 		fx.muted = saved.get_value("last", "muted", false)
+		spells.calm = saved.get_value("last", "calm", false)
 		look = saved.get_value("last", "look", {})
 	if look.is_empty():
 		look = Wizard.random_look()
@@ -173,6 +191,9 @@ func _make_theme() -> Theme:
 		t.set_stylebox(pair[0], "Button", _skin(pair[1]))
 		t.set_stylebox(pair[0], "CheckBox", StyleBoxEmpty.new())
 	t.set_stylebox("hover_pressed", "CheckBox", StyleBoxEmpty.new())
+	for ticked in [true, false]:      # the stock boxes vanish against the dark panels
+		for off in ["", "_disabled"]:
+			t.set_icon(("checked" if ticked else "unchecked") + off, "CheckBox", _tick_box(ticked, off != ""))
 	t.set_stylebox("normal", "LineEdit", _skin("btn_down"))
 	t.set_stylebox("focus", "LineEdit", StyleBoxEmpty.new())
 	t.set_color("font_color", "Button", INK)
@@ -184,6 +205,15 @@ func _make_theme() -> Theme:
 	tip.set_content_margin_all(4)
 	t.set_stylebox("panel", "TooltipPanel", tip)
 	return t
+
+
+func _tick_box(ticked: bool, off: bool) -> ImageTexture:
+	var img := Image.create_empty(14, 14, false, Image.FORMAT_RGBA8)
+	img.fill_rect(Rect2i(1, 1, 12, 12), GREY)
+	img.fill_rect(Rect2i(2, 2, 10, 10), Color("120d18"))
+	if ticked:
+		img.fill_rect(Rect2i(4, 4, 6, 6), GREY if off else GOLD)
+	return ImageTexture.create_from_image(img)
 
 
 func _skin(id: String) -> StyleBoxTexture:
@@ -215,7 +245,7 @@ func _new_screen(tag: String) -> void:
 	table.visible = tag == "table"
 	for g in glows:
 		g.visible = tag != "table"
-	toast.position.y = {"connect": 270, "lobby": 340}.get(tag, 180)
+	toast.position.y = {"connect": 300, "lobby": 340}.get(tag, 180)
 	lobby_box = null
 	lobby_count = -1
 	if screen:
@@ -242,6 +272,31 @@ func _label(text: String, rect: Rect2, colour := INK, centre := false, parent: N
 	if centre:
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	(parent if parent else screen).add_child(l)
+	return l
+
+
+## How much room wrapped text takes, broken the way labels do it.
+func _text_size(text: String, width: float, size: int) -> Vector2:
+	return theme.default_font.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, width, size, -1,
+		TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE)
+
+
+## Shrink a label's text until it fits its box. A box of one line never wraps.
+## What is still too long at the smallest size ends in dots.
+func _fit(l: Label, smallest := SMALLEST) -> Label:
+	var font := theme.default_font
+	var one_line := l.size.y < font.get_height(TEXT_SIZE) * 2
+	if one_line:
+		l.autowrap_mode = TextServer.AUTOWRAP_OFF
+	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	for size in range(TEXT_SIZE, smallest - 1, -1):
+		l.add_theme_font_size_override("font_size", size)
+		var need := font.get_string_size(l.text, HORIZONTAL_ALIGNMENT_LEFT, -1, size) if one_line \
+			else _text_size(l.text, l.size.x, size)
+		if need.x <= l.size.x and (one_line or need.y <= l.size.y):
+			break
+	if one_line:      # smaller letters would otherwise stick to the top
+		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	return l
 
 
@@ -332,12 +387,42 @@ func _make_confirm() -> void:
 	confirm.visible = false
 	add_child(confirm)
 	var p := _panel(Rect2(190, 120, 260, 100), "panel_target", confirm)
-	_label("Too much mana?", Rect2(8, 14, 244, 14), GOLD, true, p)
-	_label("You will be out of this game.", Rect2(8, 34, 244, 14), INK, true, p)
-	_button("Keep going", Rect2(20, 62, 100, 24), func(): confirm.hide(), p)
-	_button("I'm done", Rect2(140, 62, 100, 24), func():
+	confirm_title = _label("", Rect2(8, 14, 244, 14), GOLD, true, p)
+	confirm_text = _label("", Rect2(8, 32, 244, 28), INK, true, p)
+	confirm_no = _button("", Rect2(20, 66, 100, 24), func(): confirm.hide(), p)
+	confirm_yes = _button("", Rect2(140, 66, 100, 24), func():
 		confirm.hide()
-		net.send({"t": "tap_out"}), p, true)
+		confirm_action.call(), p, true)
+
+
+func _ask(title: String, text: String, no: String, yes: String, action: Callable) -> void:
+	confirm_no.text = no
+	confirm_title.text = title
+	_fit(confirm_title)
+	confirm_text.text = text
+	confirm_yes.text = yes
+	confirm_action = action
+	confirm.show()
+
+
+func _ask_tap_out() -> void:
+	_ask("Too much mana?", "You will be out of this game.", "Keep going", "I'm done",
+		func(): net.send({"t": "tap_out"}))
+
+
+func _make_offline() -> void:
+	offline = ColorRect.new()
+	offline.color = Color(0.05, 0.03, 0.08, 0.7)
+	offline.set_anchors_preset(PRESET_FULL_RECT)
+	offline.z_index = 5      # above the cards
+	offline.visible = false
+	add_child(offline)
+	var p := _panel(Rect2(170, 120, 300, 100), "panel_target", offline)
+	_label("Connection lost", Rect2(8, 14, 284, 14), GOLD, true, p)
+	offline_text = _label("", Rect2(8, 32, 284, 28), INK, true, p)
+	_button("Give up", Rect2(100, 66, 100, 24), func():
+		net.close()
+		_leave_table("You can still rejoin with the same name."), p)
 
 
 func _make_rule_box() -> void:
@@ -385,44 +470,78 @@ func _save(section: String, values: Dictionary) -> void:
 func _show_connect() -> void:
 	confirm.hide()
 	rule_box.hide()
+	offline.hide()
 	_new_screen("connect")
 	_title(GAME_NAME, 42, 3)
 	_label("v" + str(ProjectSettings.get_setting("application/config/version")), Rect2(8, 342, 160, 14))
-	_panel(Rect2(122, 100, 268, 166))
-	_panel(Rect2(398, 100, 120, 166))
+	_panel(Rect2(122, 100, 268, 194))
+	_panel(Rect2(398, 100, 120, 194))
 	_wizard({"pid": 0, "look": look}, Vector2(410, 113), screen, screen)
 	panels[0].wizard.scale = Vector2(3, 3)
 	_button("Design wizard", Rect2(406, 230, 104, 24), _open_designer)
-	var fields := [["Name", "Wizard"], ["Server", "127.0.0.1"], ["Port", "7777"], ["Born", ""]]
-	var edits: Array[LineEdit] = []
+	var flashes := CheckBox.new()
+	flashes.text = "Spell flashes"
+	flashes.button_pressed = not spells.calm
+	flashes.position = Vector2(402, 258)
+	flashes.tooltip_text = "Untick it if bright flashes bother you.\nOnly changes what you see."
+	flashes.toggled.connect(func(_on): _toggle_flashes())
+	screen.add_child(flashes)
+	# In a browser the server is the one the page came from.
+	var fields := ["Name", "Server", "Password", "Born"]
+	var edits := {}
 	for i in fields.size():
-		_label(fields[i][0], Rect2(138, 118 + i * 28, 60, 14))
+		_label(fields[i], Rect2(138, 125 + i * 31, 60, 14))
 		var e := LineEdit.new()
-		e.position = Vector2(200, 112 + i * 28)
+		e.position = Vector2(200, 119 + i * 31)
 		e.size = Vector2(176, 22)
-		e.text = fields[i][1]
 		screen.add_child(e)
-		edits.append(e)
-	name_edit = edits[0]
-	host_edit = edits[1]
-	port_edit = edits[2]
-	born_edit = edits[3]
+		edits[fields[i]] = e
+	name_edit = edits.Name
+	host_edit = edits.Server
+	pass_edit = edits.Password
+	born_edit = edits.Born
+	host_edit.placeholder_text = "address or lobby link"
+	host_edit.tooltip_text = "Paste the link somebody sent you to join their lobby,\nor enter the address of a server to open a new one."
+	pass_edit.secret = true
+	pass_edit.tooltip_text = "Some servers only let you open a lobby with a password."
 	born_edit.placeholder_text = "MM/YYYY"
 	born_edit.max_length = 7
 	born_edit.tooltip_text = "Some curses hit by age or birth month.\nOnly the server sees this."
-	name_edit.max_length = 12
+	name_edit.max_length = MAX_NAME
 	var saved := ConfigFile.new()
-	if saved.load("user://settings.cfg") == OK:
-		name_edit.text = saved.get_value("last", "name", "Wizard")
-		host_edit.text = saved.get_value("last", "host", "127.0.0.1")
-		port_edit.text = saved.get_value("last", "port", "7777")
-		born_edit.text = saved.get_value("last", "born", "")
-	_button("Enter the tower", Rect2(200, 230, 176, 24), func():
-		if _born().is_empty():
-			_say("Enter your birth month and year, like 04/1995. Some curses need it.")
-			return
-		_say("Connecting...")
-		net.open(host_edit.text.strip_edges(), int(port_edit.text)), null, true)
+	saved.load("user://settings.cfg")
+	name_edit.text = saved.get_value("last", "name", "Wizard")
+	host_edit.text = saved.get_value("last", "server", "127.0.0.1")
+	pass_edit.text = saved.get_value("last", "password", "")
+	born_edit.text = saved.get_value("last", "born", "")
+	if Address.in_browser():
+		host_edit.text = Address.page()
+		host_edit.editable = false
+	enter = _button("", Rect2(200, 256, 176, 24), _enter, null, true)
+	host_edit.text_changed.connect(func(_t): _sync_enter())
+	_sync_enter()
+
+
+## With a link you join a lobby, with just an address you open one.
+func _sync_enter() -> void:
+	var joining: bool = Address.read(host_edit.text).lobby != ""
+	enter.text = "Join the lobby" if joining else "Open a lobby"
+	pass_edit.editable = not joining
+	pass_edit.placeholder_text = "not needed with a link" if joining else "if the server has one"
+
+
+func _enter() -> void:
+	if _born().is_empty():
+		_say("Enter your birth month and year, like 04/1995. Some curses need it.")
+		return
+	_say("Connecting...")
+	login = Address.read(host_edit.text)
+	login.name = name_edit.text
+	login.password = pass_edit.text
+	born = _born()
+	_save("last", {"name": login.name, "password": login.password, "born": born_edit.text,
+		"server": host_edit.text.strip_edges()})
+	net.open(Address.socket(login.base))
 
 
 ## [year, month], or empty if the box does not hold a sensible date.
@@ -443,30 +562,45 @@ func _on_look_chosen(chosen: Dictionary) -> void:
 	look = chosen
 	_save("last", {"look": look})
 	if state.is_empty():
-		var typed := [name_edit.text, host_edit.text, port_edit.text, born_edit.text]
+		var typed := [name_edit.text, host_edit.text, born_edit.text, pass_edit.text]
 		_show_connect()
 		name_edit.text = typed[0]
 		host_edit.text = typed[1]
-		port_edit.text = typed[2]
-		born_edit.text = typed[3]
+		born_edit.text = typed[2]
+		pass_edit.text = typed[3]
+		_sync_enter()
 	else:
 		net.send({"t": "look", "look": look})
 
 
 func _token_key() -> String:
-	return "%s:%s:%s" % [host_edit.text, port_edit.text, name_edit.text]
+	return "%s %s" % [Address.link(login.base, login.lobby), login.name]
 
 
 func _on_connected() -> void:
-	_save("last", {"name": name_edit.text, "host": host_edit.text, "port": port_edit.text,
-		"born": born_edit.text})
 	var saved := ConfigFile.new()
 	saved.load("user://settings.cfg")
-	net.send({"t": "join", "name": name_edit.text, "look": look, "born": _born(),
-		"token": saved.get_value("tokens", _token_key(), "")})
+	net.send({"t": "join", "protocol": PROTOCOL, "name": login.name, "password": login.password, "lobby": login.lobby,
+		"look": look, "born": born, "token": saved.get_value("tokens", _token_key(), "")})
 
 
 func _on_disconnected(reason: String) -> void:
+	if state.is_empty():
+		_leave_table(reason)
+		return
+	# We were in, so keep knocking until the server lets us back in.
+	if not offline.visible:
+		confirm.hide()
+		rule_box.hide()
+		designer.hide()
+		offline_text.text = "Trying to get you back in..."
+		offline.show()
+	await get_tree().create_timer(RETRY).timeout
+	if offline.visible:
+		net.open(Address.socket(login.base))
+
+
+func _leave_table(reason: String) -> void:
 	state = {}
 	_reset_choice()
 	_show_connect()
@@ -476,14 +610,33 @@ func _on_disconnected(reason: String) -> void:
 func _on_message(msg: Dictionary) -> void:
 	match msg.get("t"):
 		"welcome":
+			if msg.get("protocol") != PROTOCOL:
+				net.close()
+				_leave_table("The server runs a different version of the game.")
+				return
+			offline.hide()
+			login.lobby = msg.lobby
+			var link := Address.link(login.base, login.lobby)
+			_save("last", {"server": link})      # the way back in after a crash
+			if Address.in_browser():
+				Address.set_page(link)
 			my_pid = msg.pid
 			defs = msg.defs
 			last_fx = -1
 			_save("tokens", {_token_key(): msg.token})
 		"error":
-			_say(msg.msg)
-			if state.is_empty():   # refused at the door, e.g. game already running
+			if state.is_empty() or offline.visible:   # refused at the door, e.g. game already running
 				net.close()
+				if msg.get("closed"):      # the link is dead, so offer a new lobby
+					_save("last", {"server": login.base})
+					if Address.in_browser():
+						Address.set_page(login.base)
+				_leave_table(msg.msg)
+			else:
+				_say(msg.msg)
+		"replaced":
+			net.close()
+			_leave_table(msg.msg)
 		"state":
 			state = msg
 			if state.phase == "lobby":
@@ -524,15 +677,16 @@ func _show_lobby() -> void:
 		_new_screen("lobby")
 		_title("THE LOBBY", 16, 3)
 		_panel(Rect2(60, 62, 250, 224))
+		_button("Copy the link for your friends", Rect2(60, 316, 250, 24), _copy_link)
 		_panel(Rect2(326, 62, 254, 192))
-		_label("House rules", Rect2(340, 72, 200, 14), GOLD)
+		_label("House rules", Rect2(340, 72, 90, 14), GOLD)
 		_label("Mana pool", Rect2(340, 95, 90, 14))
 		supply_box = SpinBox.new()
 		supply_box.position = Vector2(470, 90)
 		supply_box.size = Vector2(90, 22)
 		supply_box.min_value = 70
 		supply_box.max_value = 999
-		supply_box.value = 70
+		supply_box.value = state.house.supply
 		supply_box.custom_arrow_step = 10
 		screen.add_child(supply_box)
 		_label("For the whole table", Rect2(340, 119, 200, 14), GREY)
@@ -541,43 +695,86 @@ func _show_lobby() -> void:
 		react_box.position = Vector2(470, 138)
 		react_box.size = Vector2(90, 22)
 		react_box.max_value = 30
-		react_box.value = 5
+		react_box.value = state.house.react
 		react_box.tooltip_text = "How long everyone who isn't being attacked can\nreact to a spell. 0 = only the target may react."
 		screen.add_child(react_box)
 		return_box = CheckBox.new()
 		return_box.text = "Spent mana returns"
-		return_box.button_pressed = true
+		return_box.button_pressed = state.house.return_mana
 		return_box.position = Vector2(336, 162)
 		screen.add_child(return_box)
 		teams_box = CheckBox.new()
 		teams_box.text = "Teams of two"
+		teams_box.button_pressed = state.house.teams
 		teams_box.position = Vector2(336, 184)
 		screen.add_child(teams_box)
-		_button("Start the duel", Rect2(340, 216, 226, 28), func():
-			supply_box.apply()    # take a typed number even without Enter
-			react_box.apply()
-			var msg := {"t": "start", "return_mana": return_box.button_pressed,
-				"teams": teams_box.button_pressed, "react": int(react_box.value),
-				"supply": int(supply_box.value)}
-			net.send(msg), null, true)
+		for box in [supply_box, react_box]:
+			box.value_changed.connect(func(_v): _send_house())
+		for box in [return_box, teams_box]:
+			box.toggled.connect(func(_on): _send_house())
 		_button("Design wizard", Rect2(326, 262, 254, 28), _open_designer)
 	if lobby_box:
 		lobby_box.free()
+		panels.clear()      # or wizards who left would still be animated
 	lobby_box = Control.new()
 	screen.add_child(lobby_box)
+	_house_rules()
 	for i: int in state.players.size():
 		var p: Dictionary = state.players[i]
 		var spot := _lobby_spot(i)
 		_wizard(p, spot, lobby_box, lobby_box)
-		_label(p.name, Rect2(spot + Vector2(36, 12), Vector2(76, 14)),
-			_colour(p), false, lobby_box)
-		if p.pid == my_pid:
-			_label("you", Rect2(spot + Vector2(36, 24), Vector2(76, 14)), GREY, false, lobby_box)
+		_fit(_label(p.name, Rect2(spot + Vector2(0, -15), Vector2(112, 14)), _colour(p), false, lobby_box))
+		var tag := ", ".join((["you"] if p.pid == my_pid else []) + (["host"] if p.pid == state.host else []))
+		if tag:
+			_label(tag, Rect2(spot + Vector2(38, 10), Vector2(74, 14)), GREY, false, lobby_box)
 	_colour_picker()
 	if state.players.size() > lobby_count and lobby_count >= 0:
 		fx.sound("cast")
 		fx.burst(_lobby_spot(state.players.size() - 1) + Vector2(16, 16), Fx.HEX, 26, 70, -20)
 	lobby_count = state.players.size()
+
+
+## The host sets the rules and starts. Everyone else watches them change.
+func _house_rules() -> void:
+	var mine: bool = state.host == my_pid
+	supply_box.editable = mine
+	react_box.editable = mine
+	return_box.disabled = not mine
+	teams_box.disabled = not mine
+	if mine:
+		_button("Start the duel", Rect2(340, 216, 226, 28), func():
+			supply_box.apply()    # take a typed number even without Enter
+			react_box.apply()
+			net.send({"t": "start", "return_mana": return_box.button_pressed,
+				"teams": teams_box.button_pressed, "react": int(react_box.value),
+				"supply": int(supply_box.value)}), lobby_box, true)
+		return
+	_fit(_label("%s is the host and starts the duel." % _name_of(state.host), Rect2(336, 217, 234, 28), GREY, true, lobby_box))
+	supply_box.set_value_no_signal(state.house.supply)
+	react_box.set_value_no_signal(state.house.react)
+	return_box.set_pressed_no_signal(state.house.return_mana)
+	teams_box.set_pressed_no_signal(state.house.teams)
+
+
+func _send_house() -> void:
+	if not state.is_empty() and state.phase == "lobby" and state.host == my_pid:
+		net.send({"t": "house", "return_mana": return_box.button_pressed, "teams": teams_box.button_pressed,
+			"react": int(react_box.value), "supply": int(supply_box.value)})
+
+
+func _copy_link() -> void:
+	var link := Address.link(login.base, login.lobby)
+	Address.copy(link)
+	for i in 20:
+		if Address.was_copied():
+			break
+		await get_tree().create_timer(0.1).timeout
+	if not Address.was_copied():
+		_say("Copy the link from the address bar of your browser.")
+	elif Address.is_local(login.base):
+		_say("Copied, but it only works on this PC. Connect with the server's own address first.")
+	else:
+		_say("Copied: " + link)
 
 
 ## Your colour, one click away, and a word of warning when somebody else wears it too.
@@ -603,14 +800,13 @@ func _colour_picker() -> void:
 		for style in ["normal", "hover", "pressed"]:
 			b.add_theme_stylebox_override(style, box)
 		if wearers.has(n):
-			b.tooltip_text = "Worn by " + ", ".join(wearers[n])
+			b.tooltip_text = _wrap("Worn by " + ", ".join(wearers[n]))
 	var clashes := []
 	for n in wearers:
 		if wearers[n].size() > 1:
 			clashes.append(" + ".join(wearers[n]))
 	if clashes:
-		var l := _label("Same colour: " + ", ".join(clashes), Rect2(60, 292, 258, 60), RED, false, lobby_box)
-		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_fit(_label("Same colour: " + ", ".join(clashes), Rect2(60, 288, 258, 28), RED, false, lobby_box))
 
 
 func _colour(p: Dictionary) -> Color:
@@ -618,7 +814,7 @@ func _colour(p: Dictionary) -> Color:
 
 
 func _lobby_spot(i: int) -> Vector2:
-	return Vector2(72 + (i % 2) * 118, 78 + (i / 2) * 50)
+	return Vector2(72 + (i % 2) * 118, 87 + (i / 2) * 50)
 
 
 # ---- reacting to what happened ------------------------------------------
@@ -999,7 +1195,7 @@ func _send_lizard() -> void:
 
 
 func _card_under_mouse() -> int:
-	if confirm.visible or rule_box.visible or designer.visible:
+	if confirm.visible or rule_box.visible or designer.visible or offline.visible:
 		return 0
 	var found := 0
 	for c in cards:
@@ -1028,7 +1224,8 @@ func _animate_table(delta: float) -> float:
 			continue
 		var view: Dictionary = panels[p.pid]
 		var flash: float = seat.flash
-		view.node.modulate = Color(1 + flash * 2, 1 + flash, 1 + flash)
+		view.node.modulate = Color(1, 1 - flash * 0.4, 1 - flash * 0.4) if spells.calm \
+			else Color(1 + flash * 2, 1 + flash, 1 + flash)
 		var bob := Vector2.ZERO
 		if p.alive and state.turn == p.pid:
 			bob.y = -snappedf(absf(sin(clock * 5.0)) * 3, 0.5)
@@ -1214,6 +1411,11 @@ func _show_table() -> void:
 	var icon := _button("", Rect2(612, 2, 24, 24), _toggle_sound)
 	icon.tooltip_text = "Sound"
 	_sprite("sound_off" if fx.muted else "sound_on", Vector2(6, 7), icon)
+	icon = _button("", Rect2(612, 28, 24, 24), func():
+		_toggle_flashes()
+		_show_table())
+	icon.tooltip_text = "Spell flashes: " + ("off" if spells.calm else "on")
+	_sprite("flash_off" if spells.calm else "flash_on", Vector2(6, 7), icon)
 
 	_hand(me)
 	_action_bar(me)
@@ -1221,7 +1423,8 @@ func _show_table() -> void:
 	if state.phase == "over":
 		win_panel = _panel(Rect2(150, 96, 340, 124), "panel_turn")
 		win_panel.visible = false
-		var l := _label("%s wins!" % state.winner, Rect2(8, 18, 162, 26), GOLD, true, win_panel)
+		var l := _fit(_label("%s wins!" % state.winner, Rect2(8, 12, 162, 34), GOLD, true, win_panel), 7)
+		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		l.scale = Vector2(2, 2)
 		_button("Back to lobby", Rect2(100, 84, 140, 26), func(): net.send({"t": "lobby"}), win_panel, true)
 
@@ -1272,16 +1475,16 @@ func _middle() -> void:
 		cast_card.visible = clock >= cast_at
 
 
-## Text on a small dark plate, centred on x.
+## Text on a small dark plate, centred on x. Shrinks rather than run into the seats.
 func _plate(text: String, at: Vector2, colour: Color, pulse := false) -> Label:
-	var wide: float = theme.default_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT_SIZE).x + 14
+	var wide := minf(theme.default_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT_SIZE).x + 14, 480)
 	var back := ColorRect.new()
 	back.color = Color(0.07, 0.05, 0.1, 0.8)
 	back.position = Vector2(roundf(at.x - wide / 2), at.y)
 	back.size = Vector2(wide, 13)
 	back.mouse_filter = MOUSE_FILTER_IGNORE
 	screen.add_child(back)
-	var l := _label(text, Rect2(0, 0, wide, 13), colour, true, back)
+	var l := _fit(_label(text, Rect2(2, 0, wide - 4, 13), colour, true, back))
 	if pulse:
 		pulses.append(l)
 	return l
@@ -1308,8 +1511,17 @@ func _log_box() -> void:
 		back.mouse_filter = MOUSE_FILTER_IGNORE
 		log_button.add_child(back)
 	log_button.tooltip_text = "Click to close" if log_open else "Click to see more"
-	var l := _label("\n".join(state.log.slice(-12 if log_open else -4)), Rect2(Vector2(5, 3), rect.size - Vector2(8, 6)),
-		Color("cfc8de"), false, log_button)
+	# The newest lines that fit. The smaller letters of the small box make room for long names.
+	var box := Rect2(Vector2(5, 3), rect.size - Vector2(8, 6))
+	var size := TEXT_SIZE if log_open else 11
+	var text := ""
+	for i in range(state.log.size() - 1, -1, -1):
+		var more: String = state.log[i] + ("\n" + text if text else "")
+		if text and _text_size(more, box.size.x, size).y > box.size.y:
+			break
+		text = more
+	var l := _label(text, box, Color("cfc8de"), false, log_button)
+	l.add_theme_font_size_override("font_size", size)
 	l.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 
 
@@ -1438,13 +1650,22 @@ func _rim(parent: Control, colour: Color, inset: float, wide: int) -> Panel:
 	return rim
 
 
-func _title_of(p: Dictionary) -> String:
-	var title: String = p.name + (" T%d" % p.team if p.team else "")
+## The name on a plaque. Team and state stay readable, so only the name itself is ever cut.
+func _name_tag(p: Dictionary, rect: Rect2, plaque: Button) -> void:
+	var tail: String = " T%d" % p.team if p.team else ""
 	if not _stands(p):
-		title += " (out)"
+		tail += " (out)"
 	elif not p.connected:
-		title += " (gone)"
-	return title
+		tail += " (gone)"
+	var l := _fit(_label(p.name + tail, rect, _seat_colour(p), false, plaque))
+	var size := l.get_theme_font_size("font_size")
+	var fits := func(text: String) -> bool:
+		return theme.default_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x <= rect.size.x
+	var short: String = p.name
+	while not fits.call(l.text) and short != "":
+		short = short.left(-1)
+		l.text = short.strip_edges() + "..." + tail
+		plaque.tooltip_text = p.name
 
 
 func _seat_colour(p: Dictionary) -> Color:
@@ -1474,7 +1695,7 @@ func _other_seat(p: Dictionary, at: Vector2) -> void:
 	var w := _wizard(p, Vector2(3, 11), b, b)
 	if not _stands(p):
 		w.modulate = Color(0.4, 0.4, 0.5, 0.6)
-	_label(_title_of(p), Rect2(5, 2, 114, 11), _seat_colour(p), false, b)
+	_name_tag(p, Rect2(5, 2, 114, 13), b)
 	_hearts(p, Vector2(38, 15), b)
 	_sprite("drop", Vector2(38, 26), b)
 	_label(str(p.mana), Rect2(48, 24, 24, 11), Color("8fdcff"), false, b)
@@ -1500,7 +1721,7 @@ func _other_seat(p: Dictionary, at: Vector2) -> void:
 
 func _my_seat(p: Dictionary) -> void:
 	var b := _plaque(p, Rect2(2, 252, 124, 104))
-	_label(_title_of(p), Rect2(5, 3, 114, 12), _seat_colour(p), false, b)
+	_name_tag(p, Rect2(5, 3, 114, 13), b)
 	_hearts(p, Vector2(6, 17), b)
 	var w := _wizard(p, Vector2(2, 34), b, b)
 	w.scale = Vector2(2, 2)
@@ -1548,7 +1769,7 @@ func _my_move() -> bool:
 func _action_bar(me: Dictionary) -> void:
 	if state.phase != "playing" or not me.alive:
 		return
-	_button("Tap out", Rect2(540, 2, 70, 24), func(): confirm.show())
+	_button("Tap out", Rect2(540, 2, 70, 24), _ask_tap_out)
 	var pend: Variant = state.pending
 	var pass_on := func(): net.send({"t": "pass"})
 	if steps:
@@ -1579,10 +1800,13 @@ func _action_bar(me: Dictionary) -> void:
 				timer_bar.size = Vector2(100, 2)
 				timer_bar.mouse_filter = MOUSE_FILTER_IGNORE
 				screen.add_child(timer_bar)
+	elif _holding_up() != "":
+		_hint("%s lost connection. Wait, or click their panel." % _holding_up(), true)
 	elif pend:
 		_hint("%s. Waiting for reactions..." % _pending_text(pend))
 	elif state.busy:
-		_hint("Waiting for %s to decide..." % " and ".join(state.busy.map(_name_of)))
+		_hint("Waiting for %s to decide..." % (
+			" and ".join(state.busy.map(_name_of)) if state.busy.size() < 4 else "%d wizards" % state.busy.size()))
 	elif state.turn != my_pid:
 		if selected and _anytime(defs[_card_in_hand(selected).id]):
 			_buttons([["Play", _on_play, true, _card_in_hand(selected).why != ""]])
@@ -1607,6 +1831,15 @@ func _buttons(row: Array) -> void:
 		var b := _button(o[0], Rect2(x + 1, 208, 98, 24), o[1], null, o.size() > 2 and o[2])
 		b.disabled = o.size() > 3 and o[3]
 		x += 100
+
+
+## Somebody who dropped out while the game can't go on without them.
+func _holding_up() -> String:
+	var needed: Array = state.pending.waiting if state.pending else (state.busy if state.busy else [state.turn])
+	for p in state.players:
+		if p.pid in needed and p.alive and not p.connected:
+			return p.name
+	return ""
 
 
 func _name_of(pid: int) -> String:
@@ -1673,6 +1906,11 @@ func _bill_bar(bill: Dictionary) -> void:
 
 func _hint(text: String, urgent := false) -> void:
 	_plate(text, Vector2(320, 193), GOLD if urgent else INK, urgent)
+
+
+func _toggle_flashes() -> void:
+	spells.calm = not spells.calm
+	_save("last", {"calm": spells.calm})
 
 
 func _toggle_sound() -> void:
@@ -1904,7 +2142,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		var full := get_window().mode == Window.MODE_FULLSCREEN
 		get_window().mode = Window.MODE_WINDOWED if full else Window.MODE_FULLSCREEN
 	if shown == "table" and event.is_pressed() and not event.is_echo() \
-			and not confirm.visible and not rule_box.visible:
+			and not confirm.visible and not rule_box.visible and not offline.visible:
 		if event.keycode == KEY_SPACE:
 			net.send({"t": "drink"})
 		elif event.keycode == KEY_ESCAPE and steps:
@@ -2027,7 +2265,8 @@ func _on_player_clicked(pid: int) -> void:
 					plan.targets.append(pid)
 			_step_done()
 		elif steps.is_empty() and not p.connected and p.alive and state.phase == "playing":
-			net.send({"t": "tap_out", "pid": pid})   # remove someone who dropped
+			_ask("Carry on without %s?" % p.name, "They can't rejoin this match after that.", "Wait for them", "Remove them",
+				func(): net.send({"t": "tap_out", "pid": pid}))
 		return
 
 

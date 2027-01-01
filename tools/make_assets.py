@@ -262,6 +262,13 @@ for name in ("sound_on", "sound_off"):
     else:
         a.flat(a.mask(("l", [(15, 6), (21, 13)], 2), ("l", [(21, 6), (15, 13)], 2)), RED[2])
     a.save(name)
+for name in ("flash_on", "flash_off"):
+    a = Art(24, 20)
+    a.shade(a.mask(("p", [(13, 1), (5, 11), (10, 11), (8, 18), (17, 7), (12, 7), (15, 1)])),
+            GOLD if name == "flash_on" else BONE, 3)
+    if name == "flash_off":
+        a.flat(a.mask(("l", [(3, 3), (20, 17)], 2)), RED[2])
+    a.save(name)
 a = Art(64, 56)
 for x in (16, 46):
     a.shade(a.mask(("r", (x - 2, 44, x + 3, 53))), DARK, 3)

@@ -1,10 +1,14 @@
 import asyncio
+import gzip
 import json
 import random
+import tempfile
 import unittest
+from pathlib import Path
 
 import server
 from rules import DATA, Game, RuleError, clean_born, clean_look
+from websocket import Socket
 
 
 def new_game(n=2, **kw):
@@ -573,40 +577,237 @@ def random_move(g, rng, played):
         pass
 
 
+class House(unittest.TestCase):
+    def test_only_the_host_sets_the_rules(self):
+        g = Game()
+        for name in "abc":
+            g.add_player(name)
+        self.assertEqual(g.host, 1)
+        with self.assertRaises(RuleError):
+            g.set_house(2, {"supply": 100})
+        g.set_house(1, {"supply": 5000, "teams": 1, "junk": 2})
+        self.assertEqual(g.house, {"supply": 999, "react": 5, "return_mana": True, "teams": True})
+        with self.assertRaises(ValueError):
+            g.set_house(1, {"supply": "x"})
+        g.remove_player(1)
+        self.assertEqual(g.host, 2)
+
+    def test_host_returns_to_its_owner(self):
+        g = new_game(3)
+        g.player(1).connected = False
+        self.assertEqual(g.view(3)["host"], 2)
+        g.player(1).connected = True
+        self.assertEqual(g.host, 1)
+
+
+class Client(Socket):
+    """A player. Masks what it sends, as browsers do."""
+
+    def _frame(self, kind, body, first=0x80):
+        n = len(body)
+        size = bytes([128 | n]) if n < 126 else b"\xfe" + n.to_bytes(2) if n < 1 << 16 else b"\xff" + n.to_bytes(8)
+        masked = bytes(b ^ b"mask"[i % 4] for i, b in enumerate(body))
+        self.writer.write(bytes([first | kind]) + size + b"mask" + masked)
+
+    def say(self, **msg):
+        self.send(msg)
+
+    async def until(self, pred):
+        while True:
+            line = await asyncio.wait_for(self.receive(), 3)
+            if line is None:
+                raise EOFError
+            if line and pred(m := json.loads(line)):
+                return m
+
+    async def hung_up(self):
+        try:
+            while await asyncio.wait_for(self.receive(), 3) is not None:
+                pass
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+
+
 class Network(unittest.IsolatedAsyncioTestCase):
-    async def test_two_clients_and_reconnect(self):
-        srv = await asyncio.start_server(server.serve_client, "127.0.0.1", 0)
-        port = srv.sockets[0].getsockname()[1]
+    async def asyncSetUp(self):
+        server.rooms.clear()
+        self.srv = await asyncio.start_server(server.serve_client, "127.0.0.1", 0)
+        self.writers = []
 
-        async def connect(**join):
-            r, w = await asyncio.open_connection("127.0.0.1", port)
-            w.write((json.dumps({"t": "join", **join}) + "\n").encode())
-            return r, w
-
-        async def until(r, pred):
-            while True:
-                m = json.loads(await asyncio.wait_for(r.readline(), 2))
-                if pred(m):
-                    return m
-
-        r1, w1 = await connect(name="a", look={"hat": 2})
-        token = (await until(r1, lambda m: m["t"] == "welcome"))["token"]
-        r2, w2 = await connect(name="b")
-        await until(r2, lambda m: m["t"] == "state" and len(m["players"]) == 2)
-        w2.write(b'{"t":"look","look":{"pet":1}}\n')
-        state = await until(r1, lambda m: m["t"] == "state" and len(m["players"]) == 2 and m["players"][1]["look"])
-        self.assertEqual([p["look"] for p in state["players"]], [{"hat": 2}, {"pet": 1}])
-        w1.write(b'[1]\n{"t":"start","supply":"x"}\n{"t":"start"}\n')
-        state = await until(r2, lambda m: m.get("phase") == "playing")
-        self.assertGreaterEqual(len(state["hand"]), 5)
-        w1.close()
-        await until(r2, lambda m: m["t"] == "state" and not m["players"][0]["connected"])
-        r1, w1 = await connect(name="a", token=token)
-        self.assertEqual((await until(r1, lambda m: m["t"] == "welcome"))["pid"], 1)
-        w1.close()
-        w2.close()
+    async def asyncTearDown(self):
+        for w in self.writers:
+            w.close()
         await asyncio.sleep(0.05)
-        srv.close()
+        self.srv.close()
+        for room in server.rooms.values():
+            if room.cleanup:
+                room.cleanup.cancel()
+
+    async def open(self):
+        r, w = await asyncio.open_connection("127.0.0.1", self.srv.sockets[0].getsockname()[1])
+        self.writers.append(w)
+        return r, w
+
+    async def get(self, path, *headers):
+        r, w = await self.open()
+        w.write("\r\n".join([f"GET {path} HTTP/1.1", "Host: x", *headers, "", ""]).encode())
+        head, _, body = (await asyncio.wait_for(r.read(), 3)).partition(b"\r\n\r\n")
+        return head.decode(), body
+
+    async def connect(self, **join):
+        r, w = await self.open()
+        w.write(b"GET /ws HTTP/1.1\r\nHost: x\r\nupgrade: WebSocket\r\nConnection: Upgrade\r\n"
+                b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+        self.assertIn(b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", await r.readuntil(b"\r\n\r\n"))
+        c = Client(r, w, limit=1 << 20)
+        c.say(t="join", **{"protocol": server.PROTOCOL, **join})
+        return c
+
+    async def enter(self, name, lobby="", **join):
+        """Somebody who got in, with their token and the lobby's code."""
+        c = await self.connect(name=name, lobby=lobby, **join)
+        c.hello = await c.until(lambda m: m["t"] == "welcome")
+        c.token, c.lobby = c.hello["token"], c.hello["lobby"]
+        return c
+
+    async def match(self):
+        a = await self.enter("a")
+        b = await self.enter("b", a.lobby)
+        a.say(t="start")
+        for c in (a, b):
+            await c.until(lambda m: m.get("phase") == "playing")
+        return a, b
+
+    async def test_two_clients_and_reconnect(self):
+        a = await self.enter("a", look={"hat": 2})
+        b = await self.enter("b", a.lobby.upper())
+        await b.until(lambda m: m["t"] == "state" and len(m["players"]) == 2)
+        b.say(t="look", look={"pet": 1})
+        state = await a.until(lambda m: m["t"] == "state" and len(m["players"]) == 2 and m["players"][1]["look"])
+        self.assertEqual([p["look"] for p in state["players"]], [{"hat": 2}, {"pet": 1}])
+        a.send([1])
+        a.say(t="start", supply="x")
+        a.say(t="start")
+        state = await b.until(lambda m: m.get("phase") == "playing")
+        self.assertGreaterEqual(len(state["hand"]), 5)
+        a.writer.close()
+        await b.until(lambda m: m["t"] == "state" and not m["players"][0]["connected"])
+        a = await self.enter("a", a.lobby, token=a.token)
+        self.assertEqual(a.hello["pid"], 1)
+
+    async def test_lobbies_are_separate(self):
+        a, b = await self.match()
+        c = await self.enter("c")
+        self.assertNotEqual(c.lobby, a.lobby)
+        state = await c.until(lambda m: m["t"] == "state")
+        self.assertEqual((state["phase"], len(state["players"])), ("lobby", 1))
+        for join, word in (({"lobby": "zzz"}, "closed"), ({"lobby": a.lobby}, "already running")):
+            d = await self.connect(name="d", **join)
+            self.assertIn(word, (await d.until(lambda m: m["t"] == "error"))["msg"])
+            await d.hung_up()
+        self.addCleanup(setattr, server, "ROOMS", server.ROOMS)
+        server.ROOMS = 2
+        d = await self.connect(name="d")
+        self.assertIn("no room", (await d.until(lambda m: m["t"] == "error"))["msg"])
+
+    async def test_guest_cannot_start(self):
+        a = await self.enter("a")
+        b = await self.enter("b", a.lobby)
+        b.say(t="start")
+        self.assertIn("host", (await b.until(lambda m: m["t"] == "error"))["msg"])
+        a.say(t="house", supply=120)
+        state = await b.until(lambda m: m["t"] == "state" and m["house"]["supply"] == 120)
+        self.assertEqual((state["phase"], state["host"]), ("lobby", 1))
+        a.close()
+        await b.until(lambda m: m["t"] == "state" and m["host"] == 2)
+
+    async def test_password_and_version(self):
+        self.addCleanup(setattr, server, "password", "")
+        server.password = "Echsenhöhle"
+        for join, word in (({"password": "nope"}, "Wrong"), ({}, "need the password"),
+                           ({"password": "Echsenhöhle", "protocol": None}, "versions")):
+            c = await self.connect(name="x", **join)
+            self.assertIn(word, (await c.until(lambda m: m["t"] == "error"))["msg"])
+            await c.hung_up()
+        self.assertEqual(server.rooms, {})
+        a = await self.enter("a", password="Echsenhöhle")
+        await self.enter("b", a.lobby)      # the link is enough
+
+    async def test_rejoin_replaces_a_dead_connection(self):
+        a, b = await self.match()
+        again = await self.enter("a", a.lobby, token=a.token)     # the old one never said goodbye
+        self.assertEqual(again.hello["pid"], 1)
+        await a.until(lambda m: m["t"] == "replaced")
+        await a.hung_up()
+        state = await again.until(lambda m: m["t"] == "state")
+        self.assertTrue(state["players"][0]["connected"])
+        self.assertTrue(state["hand"])
+        await asyncio.sleep(0.1)
+        self.assertTrue(server.rooms[a.lobby].game.player(1).connected)
+
+    async def test_silence_counts_as_gone(self):
+        for name, value in (("QUIET", 0.5), ("PING", 0.1)):
+            self.addCleanup(setattr, server, name, getattr(server, name))
+            setattr(server, name, value)
+        a, b = await self.match()       # from here on only b reads, and so answers the pings
+        state = await b.until(lambda m: m["t"] == "state" and not m["players"][0]["connected"])
+        self.assertTrue(state["players"][1]["connected"])
+
+    async def test_empty_lobby_waits_then_closes(self):
+        self.addCleanup(setattr, server, "KEEP", server.KEEP)
+        server.KEEP = 0.5
+        a, b = await self.match()
+        a.writer.close()
+        b.writer.close()
+        await asyncio.sleep(0.2)
+        a = await self.enter("a", a.lobby, token=a.token)
+        await a.until(lambda m: m.get("phase") == "playing")
+        await asyncio.sleep(0.5)
+        self.assertIn(a.lobby, server.rooms)      # the countdown stopped
+        a.close()
+        await asyncio.sleep(0.8)
+        self.assertEqual(server.rooms, {})
+
+    async def test_long_messages_and_pieces(self):
+        a = await self.enter("a")
+        text = json.dumps({"t": "look", "look": {"hat": 3}, "pad": "ö" * 9000}).encode()
+        a._frame(1, text[:5000], first=0)
+        a._frame(9, b"hi")
+        a._frame(0, text[5000:])
+        await a.until(lambda m: m["t"] == "state" and m["players"][0]["look"] == {"hat": 3})
+        a._frame(1, b"x" * 70000)
+        await a.hung_up()
+
+    async def test_nicknames(self):
+        a = await self.enter("  " + "ö" * 24 + "x ")
+        b = await self.enter("   ", a.lobby)
+        state = await b.until(lambda m: m["t"] == "state" and len(m["players"]) == 2)
+        self.assertEqual([p["name"] for p in state["players"]], ["ö" * 24, "Wizard"])
+
+    async def test_old_clients_are_told(self):
+        r, w = await self.open()
+        w.write(b'{"t":"join","name":"old"}\n')
+        self.assertIn("newest", json.loads(await asyncio.wait_for(r.readline(), 3))["msg"])
+
+    async def test_pages(self):
+        self.addCleanup(server.pages.clear)
+        self.assertIn("404", (await self.get("/"))[0])
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "index.html").write_bytes(b"<p>hi")
+            Path(folder, "index.wasm.gz").write_bytes(gzip.compress(b"wasm"))
+            server.load_pages(Path(folder))
+        head, body = await self.get("/?lobby=abc234")
+        self.assertIn("200 OK", head)
+        self.assertIn("noindex", head)
+        self.assertEqual(body, b"<p>hi")
+        head, body = await self.get("/index.wasm")
+        self.assertIn("application/wasm", head)
+        self.assertEqual(gzip.decompress(body), b"wasm")
+        tag = next(h for h in head.splitlines() if h.startswith("ETag")).partition(" ")[2]
+        head, body = await self.get("/index.wasm", "If-None-Match: " + tag)
+        self.assertIn("304", head)
+        self.assertEqual(body, b"")
+        self.assertIn("404", (await self.get("/../server.py"))[0])
 
 
 if __name__ == "__main__":
