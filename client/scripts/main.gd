@@ -12,6 +12,7 @@ const Fan := preload("res://scripts/fan.gd")
 const Lizard := preload("res://scripts/lizard.gd")
 const Spells := preload("res://scripts/spells.gd")
 const Arrows := preload("res://scripts/arrows.gd")
+const GAME_NAME := "Echsactlytherightamountofmana"
 const INK := Color("f4f0e8")
 const DARK := Color("2a1c14")
 const GOLD := Color("ffd84a")
@@ -86,7 +87,7 @@ var card_at := {}      # uid -> {pos, delay}, and while a drawn card is shown: {
 var cards: Array[Dictionary] = []
 var panels := {}       # pid -> {node, wizard, base}
 var pulses: Array[Control] = []
-var letters: Array[Label] = []
+var letters: Array[Control] = []
 var potion: TextureRect
 var win_panel: Control
 var timer_bar: ColorRect
@@ -139,6 +140,7 @@ func _ready() -> void:
 	add_child(designer)
 	designer.done.connect(_on_look_chosen)
 
+	_bring_old_settings()
 	var saved := ConfigFile.new()
 	if saved.load("user://settings.cfg") == OK:
 		fx.muted = saved.get_value("last", "muted", false)
@@ -150,6 +152,13 @@ func _ready() -> void:
 		look.colour = randi() % Wizard.COLOURS.size()
 		_save("last", {"look": look})
 	_show_connect()
+
+
+## The game used to be called Too Much Mana, and Godot names the settings folder after the game.
+func _bring_old_settings() -> void:
+	var old := OS.get_user_data_dir().get_base_dir().path_join("Too Much Mana/settings.cfg")
+	if FileAccess.file_exists(old) and not FileAccess.file_exists("user://settings.cfg"):
+		DirAccess.copy_absolute(old, "user://settings.cfg")
 
 
 func _make_theme() -> Theme:
@@ -285,9 +294,23 @@ func _panel(rect: Rect2, id := "panel", parent: Node = null) -> Panel:
 	return p
 
 
+## Big bobbing letters. A leading "Echs" (as in Echse, a lizard) turns into one.
 func _title(text: String, y: float, size_mult: int) -> void:
 	var font := theme.default_font
-	var x := 320 - font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT_SIZE).x * size_mult / 2.0
+	var echse: TextureRect = null
+	var room := 0.0
+	if text.begins_with("Echs"):
+		text = text.trim_prefix("Echs")
+		echse = _sprite("echse", Vector2.ZERO, screen)
+		echse.scale = Vector2.ONE * size_mult
+		room = echse.texture.get_width() * size_mult + 2
+	var x := 320 - (font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT_SIZE).x * size_mult + room) / 2.0
+	if echse:
+		# Its feet stand on the line the letters stand on.
+		echse.position = Vector2(x, y + (font.get_ascent(TEXT_SIZE) - echse.texture.get_height() + 1) * size_mult)
+		echse.set_meta("y", echse.position.y)
+		letters.append(echse)
+		x += room
 	for ch in text:
 		var l := Label.new()
 		l.text = ch
@@ -363,7 +386,7 @@ func _show_connect() -> void:
 	confirm.hide()
 	rule_box.hide()
 	_new_screen("connect")
-	_title("TOO MUCH MANA", 34, 4)
+	_title(GAME_NAME, 42, 3)
 	_label("v" + str(ProjectSettings.get_setting("application/config/version")), Rect2(8, 342, 160, 14))
 	_panel(Rect2(122, 100, 268, 166))
 	_panel(Rect2(398, 100, 120, 166))

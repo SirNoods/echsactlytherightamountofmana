@@ -1452,3 +1452,20 @@ hat = hat.resize((hat.width * k, hat.height * k), Image.NEAREST)
 icon = Image.new("RGBA", (256, 256))
 icon.paste(hat, ((256 - hat.width) // 2, (256 - hat.height) // 2))
 icon.save(OUT.parent / "icon.png")
+
+# The lizard that stands in for "Echs" in the title.
+a = Art(58, 34)
+a.shade(a.mask(("l", [(20, 22), (13, 25), (6, 23), (3, 17), (5, 11), (10, 9), (13, 12), (11, 15)], 3)), LIZARD, 2, .1)
+for leg in ([(21, 22), (17, 26), (20, 30)], [(38, 22), (43, 26), (41, 30)]):       # the far legs
+    a.shade(a.mask(("l", leg, 3), ("l", [leg[2], (leg[2][0] + 4, 31)], 2)), LIZARD, 2, -.25)
+a.shade(a.mask(("o", (29, 20, 12, 6)), ("p", [(14, 24), (22, 15), (26, 25)]), ("p", [(33, 15), (41, 9), (47, 14), (39, 25)]),
+               ("o", (46, 10, 7, 6)), ("o", (51, 12, 5, 3.5))), LIZARD, 6, -.08)
+for leg in ([(25, 23), (23, 27), (26, 30)], [(35, 23), (33, 27), (36, 30)]):
+    a.shade(a.mask(("l", leg, 3), ("l", [leg[2], (leg[2][0] + 4, 31)], 2)), LIZARD, 2, .15)
+for x, y in ((22, 17), (27, 15), (32, 15), (37, 13)):                            # spots on its back
+    a.flat(a.mask(box(x, y, x + 1, y + 1)), LIZARD[4])
+a.flat(a.mask(("l", [(48, 14), (55, 13)])), LIZARD[0])
+a.flat(a.mask(("o", (46, 8, 4))), LIZARD[0])
+a.flat(a.mask(("o", (46, 8, 3))), GOLD[4])
+a.flat(a.mask(box(47, 6, 48, 9)), INK)
+a.save("echse")
