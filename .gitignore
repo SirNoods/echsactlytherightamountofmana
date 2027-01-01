@@ -1,0 +1,6 @@
+build/
+.godot/
+__pycache__/
+*.import
+*.uid
+dist/

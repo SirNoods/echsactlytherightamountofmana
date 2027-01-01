@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Too Much Mana
+Comment=A wizard card game for friends
+Exec=too-much-mana
+Icon=too-much-mana
+Categories=Game;CardGame;

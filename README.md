@@ -1,0 +1,164 @@
+# Too Much Mana
+
+A small wizard card game for 2 to 8 friends. Godot client, Python server.
+
+## Play
+
+Get the newest version from
+[Releases](https://github.com/SirNoods/echsactlytherightamountofmana/releases):
+
+- **Windows:** unzip the `windows.zip` and run the exe. It is not signed, so Windows may warn
+  about it: More info > Run anyway.
+- **Linux:** mark the `.AppImage` as executable and run it. The `linux.tar.gz` holds the plain
+  binary if you prefer that.
+- **NixOS:** use the flake, see below. The AppImage and the plain binary won't start there
+  without extra setup.
+
+Everyone in a match needs the same version, and so does the server.
+
+## Host
+
+One person runs the server. It hosts one game at a time and only needs Python 3.11+:
+unzip `server.zip` from the release and run `python3 server.py`.
+
+To play over the internet, forward TCP 7777 or use a VPN such as Tailscale.
+Traffic is unencrypted and there is no password, so anyone who finds the port can join.
+
+## Nix
+
+Try it without installing anything:
+
+    nix run github:SirNoods/echsactlytherightamountofmana            # the game
+    nix run github:SirNoods/echsactlytherightamountofmana#server     # the server, port 7777
+
+Or add it to the flake of your own hosts:
+
+    inputs.too-much-mana = {
+      url = "github:SirNoods/echsactlytherightamountofmana";
+      inputs.nixpkgs.follows = "nixpkgs";    # optional, needs Godot 4.3+
+    };
+
+Add `/v0.1.0-beta.1` to the end of the url to stay on one release. Then, in the modules of a host
+(with `inputs` passed in through `specialArgs`):
+
+    { inputs, pkgs, ... }: {
+      # The game, on a PC you play on. The command is tmm-client.
+      environment.systemPackages =
+        [ inputs.too-much-mana.packages.${pkgs.stdenv.hostPlatform.system}.client ];
+
+      # The server, on the host that should run it.
+      imports = [ inputs.too-much-mana.nixosModules.default ];
+      services.too-much-mana = {
+        enable = true;
+        openFirewall = true;    # port 7777, change it with "port"
+      };
+    }
+
+`overlays.default` adds the same packages as `pkgs.too-much-mana` and `pkgs.too-much-mana-server`.
+On other distros with Nix installed the client may crash at startup because it cannot find your
+graphics driver. Use the AppImage there instead.
+
+## Work on it
+
+    nix develop                    # Godot and Python, or install them yourself
+    python server/server.py
+    godot4 --path client           # or open client/project.godot in the editor and press F5
+    tools/build.sh                 # all the release files, into dist/
+
+Every push to main and every pull request runs the server tests, builds the game and checks the
+flake.
+
+## Release a new version
+
+On GitHub, open Actions > Release > Run workflow and type the new version. It tests and builds
+everything, sets the version, writes CHANGELOG.md from the commit messages, tags it and publishes
+the downloads. Versions with a dash, like `0.2.0-beta.1`, are marked as pre-releases.
+
+- Start a commit message with `feat:` to list it under Added, or `fix:` for Fixed. Anything else
+  goes under Changed, except `chore:`, `ci:`, `docs:`, `test:`, `build:`, `refactor:` and
+  `style:`, which are left out.
+- While the game is at 0.x: raise the middle number when the server and everyone's game have to be
+  updated together (0.1.0 to 0.2.0), and the last one for changes that still work with the older
+  version (0.1.0 to 0.1.1).
+
+## Rules as implemented
+
+- Tap out (the button) is the Too Much Mana knockout.
+- The table shares a pool of 70 mana, whatever the player count. The lobby can raise it.
+- Discarded cards go to a hidden pile. It is shuffled into a new draw pile only when the
+  draw pile is empty and someone has to draw.
+- Spent and lost mana goes back to the supply (can be turned off in the lobby).
+- A mana debt blocks the turn until it is drunk off or taken as damage.
+- Only wizards who hold a reaction they could use are asked to react, counting mana they
+  could still drink. If nobody does, the spell lands at once. The target of a damage spell
+  has all the time they need, others a few seconds (set in the lobby).
+- Heal and Greater Heal take effect at once, nobody is asked.
+- For a curse, only wizards it can hit are asked.
+- If someone disconnects, they can rejoin with the same name from the same PC,
+  or anyone can click their panel to remove them.
+
+Where the card list left room, the game does this:
+
+- Shields stop damage only. Ice Bolt still makes you discard if you block it.
+- Magic Shield, Mirror Shield and Frozen Bunny each protect one wizard, you or another.
+- Curses are not spells: shields and Force Field don't stop them, but Runic Armor,
+  Magic Cap and Annihilation do.
+- Passing on Lightning costs the extra Lightning card but no mana.
+- With two players left, the neighbour of your target is you.
+- Curse of Vigour skips its caster. Curse of Even and Odd do not.
+- If several wizards tie for the lowest mana, Warp Discharge hits all of them.
+- When you must discard, you choose the card. Icy Grasp steals at random.
+- Magic Capture skips Events in the discard pile.
+- Elixir Transmutation allows one trade per wizard each time it is drawn.
+- Annihilation can hit the spell being cast, artefacts, lasting spells, rules and the
+  current Event, but not another defensive card.
+- Curse of Rules is judged by you: click the rule, then whoever broke it.
+- Potent Elixir doubles one sip ("sips" in cards.json).
+
+Birthdays are only used for the age and birth month curses. The server never shows
+them to other players.
+
+## Controls
+
+You sit at the bottom of the table and the others follow clockwise from your left.
+Point at a card in your hand to raise it. The crystals in the middle are the mana pool:
+a small one is 1 mana, a large purple one 50. Click the log in the corner to enlarge it.
+Hover a card or a small icon to read its full text. Click a glowing Glove or Mirror
+icon to use it. Mouse for everything, plus Space to drink and Escape to cancel a spell.
+F11 toggles fullscreen (sharpest at 720p, 1440p and 4K).
+The speaker button mutes the sound on your own PC.
+
+## Your wizard
+
+"Design wizard" on the title screen or in the lobby opens the designer. Your look
+is saved on your PC and shown to everyone. Your colour marks your name and frame at the
+table. Two wizards may wear the same one, but the lobby warns about it. New hats, pets and so on are extra
+columns in client/assets/wizard_parts.png (one row per part, 64x64 cells); then
+add a name for it to that part's list in OPTIONS at the top of
+client/scripts/wizard.gd. Keep the names in the same order as the columns.
+
+## Changing cards
+
+Edit server/cards.json and restart the server. Costs, amounts, copies and texts can be
+changed freely, and properties can be combined. "text" is the short text on the card,
+"full" the tooltip. Properties:
+
+- Spells: damage, splash (neighbours), recoil (caster), lose_mana, discard_cards, heal,
+  heal_self, steal (random or pick), freeze, blind, field, swap, redraw, sips, chain.
+- target: any, other, two, others, all, self.
+- Defensive: prevent, redirect, last_wish, capture, annihilate.
+- Artefacts: resist, boost, hand_limit, unique, cap, curse_proof, wild, glove, peek.
+- Events: storm, hand_limit, leak, focus, heal, visit, warp, transmute.
+- discard: the cards to burn: fire, ice, electric, curse, supporting, defensive.
+
+Art is matched by card id in client/assets. `tools/make_assets.py` (needs Pillow and numpy)
+redraws all the art and `tools/make_sounds.py` rebuilds the sound effects.
+
+## Credits
+
+Font: Jersey 15 by the Soft Type Project Authors, SIL Open Font License
+(client/assets/jersey15-LICENSE.txt), resized slightly to fit the pixel grid.
+
+## Tests
+
+    cd server && python -m unittest
