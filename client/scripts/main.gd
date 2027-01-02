@@ -1058,7 +1058,7 @@ func _on_drink(pid: int, amount: int) -> void:
 	fx.burst(_centre(pid), Fx.MANA, 8, 50, -60)
 	if pid == my_pid:
 		squash = 1.0
-		fx.burst(Vector2(544, 304), Fx.MANA, 12, 60, -80)
+		fx.burst(Vector2(544, 312), Fx.MANA, 12, 60, -80)
 
 
 func _on_shield(pid: int) -> void:
@@ -1221,7 +1221,7 @@ func _input(event: InputEvent) -> void:
 ## From underneath one seat (or the potion) to underneath another.
 func _send_lizard() -> void:
 	lizard.wait = randf_range(35, 80)
-	var holes := [Vector2(575, 310)]
+	var holes := [Vector2(575, 317)]
 	for pid in panels:
 		holes.append(_centre(pid))
 	holes.shuffle()
@@ -1457,16 +1457,19 @@ func _show_table() -> void:
 	_my_seat(me)
 	_log_box()
 
-	var drink := _button("", Rect2(514, 262, 122, 94), func(): net.send({"t": "drink"}))
+	var drink := _button("", Rect2(514, 278, 122, 78), func(): net.send({"t": "drink"}))
+	drink.add_theme_stylebox_override("normal", _skin("btn_mana"))
+	drink.add_theme_stylebox_override("hover", _skin("btn_mana_hover"))
 	drink.disabled = not me.alive or state.supply <= 0 or state.phase != "playing"
-	potion = _sprite("potion", Vector2(6, 20), drink)
+	potion = _sprite("potion", Vector2(6, 14), drink)
 	potion.pivot_offset = Vector2(24, 46)
 	if drink.disabled:
 		potion.modulate = Color(0.4, 0.4, 0.45)
 	if _should_drink(me):
-		pulses.append(_rim(drink, Color("8fdcff"), -1, 2))
-	_label("DRINK", Rect2(54, 34, 64, 12), GOLD, true, drink)
-	_label("[Space]", Rect2(54, 50, 64, 12), GREY, true, drink)
+		pulses.append(_rim(drink, INK, -1, 2))
+	var awake := not drink.disabled
+	_label("DRINK", Rect2(54, 25, 64, 12), GOLD if awake else GREY, true, drink)
+	_label("[Space]", Rect2(54, 41, 64, 12), INK if awake else GREY, true, drink)
 	var icon := _button("", Rect2(612, 2, 24, 24), _toggle_sound)
 	icon.tooltip_text = "Sound"
 	_sprite("sound_off" if fx.muted else "sound_on", Vector2(6, 7), icon)
@@ -1918,13 +1921,13 @@ func _main_button(text: String, action := Callable(), lit := false) -> void:
 	if text != main_text:
 		main_text = text
 		main_since = clock
-	var b := _button(text, Rect2(514, 229, 122, 31), func():
+	var b := _button(text, Rect2(514, 228, 122, 47), func():
 		if clock - main_since > 0.4:      # you may have been aiming for what it said a moment ago
-			action.call(), null, lit)
-	b.add_theme_font_size_override("font_size", BIG)
+			action.call(), null, true)
+	b.add_theme_font_size_override("font_size", 22)
 	b.disabled = not action.is_valid()
 	if lit:
-		pulses.append(_rim(b, GOLD, -1, 2))
+		pulses.append(_rim(b, INK, -1, 2))
 
 
 ## What to do with the card you picked.
