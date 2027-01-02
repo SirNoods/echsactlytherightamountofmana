@@ -160,7 +160,7 @@ Actions > Announce on Discord posts a release again.
 - A mana debt blocks the turn until it is drunk off or taken as damage.
 - Only wizards who hold a reaction they could use are asked to react, counting mana they
   could still drink. If nobody does, the spell lands at once. The target of a damage spell
-  has all the time they need, others a few seconds (set in the lobby).
+  has all the time they need, others get 10 seconds (the host can change it in the lobby).
 - Heal and Greater Heal take effect at once, nobody is asked.
 - For a curse, only wizards it can hit are asked.
 - If someone's connection drops, their game tries to get back in by itself. After a crash or a
@@ -192,6 +192,8 @@ them to other players.
 ## Controls
 
 You sit at the bottom of the table and the others follow clockwise from your left.
+The box above your hand always says what to do next. Cards that glow can be played now, and a card that
+only lacks mana says how much. Fire cards are red, ice blue and electric yellow.
 Point at a card in your hand to raise it. The crystals in the middle are the mana pool:
 a small one is 1 mana, a large purple one 50. Click the log in the corner to enlarge it.
 Hover a card or a small icon to read its full text. Click a glowing Glove or Mirror

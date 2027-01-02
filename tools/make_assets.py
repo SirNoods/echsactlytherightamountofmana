@@ -37,6 +37,10 @@ GREEN = ramp("#123c30", "#1f6a40", "#3da254", "#8ad86c", "#e4ffb8")
 PURPLE = ramp("#261444", "#48247c", "#7a42b8", "#b47ce8", "#ecccff")
 BONE = ramp("#4a3c4c", "#8a7a80", "#c4b6a8", "#eae0cc", "#fffcf0")
 FLAME = ramp("#5c1020", "#a81f24", "#e2432a", "#f58a28", "#ffd04a", "#fffbd8")
+ICE = ramp("#0a3a6e", "#0f6fb8", "#1ea4ee", "#7adcff", "#e4faff")
+YELLOW = ramp("#5a4200", "#a88400", "#ecc800", "#ffee4a", "#fffcd0")
+SILVER = ramp("#2e3036", "#565a62", "#8c9199", "#c4c9cf", "#f8f9fa")
+BRONZE = ramp("#341c12", "#603820", "#965c34", "#cc9058", "#f4d0a0")
 VOLT = ramp("#1c2470", "#3058d0", "#50a8ff", "#b0f0ff", "#ffffff")
 DARK = ramp("#1a1626", "#2a2438", "#40384f", "#5c546e", "#867e98")
 
@@ -241,11 +245,11 @@ a.save("el_fire")
 a = Art(16)
 for k in range(3):
     c, s = math.cos(k * math.pi / 3), math.sin(k * math.pi / 3)
-    a.flat(a.mask(("l", [(7.5 - c * 6, 7.5 - s * 6), (7.5 + c * 6, 7.5 + s * 6)], 2)), BLUE[3])
-a.flat(a.mask(("o", (7.5, 7.5, 2))), BLUE[4])
+    a.flat(a.mask(("l", [(7.5 - c * 6, 7.5 - s * 6), (7.5 + c * 6, 7.5 + s * 6)], 2)), ICE[3])
+a.flat(a.mask(("o", (7.5, 7.5, 2))), ICE[4])
 a.save("el_ice")
 a = Art(16)
-a.shade(a.mask(("p", [(9, 1), (3, 9), (7, 9), (5, 14), (12, 6), (8, 6), (11, 1)])), GOLD, 2, .15)
+a.shade(a.mask(("p", [(9, 1), (3, 9), (7, 9), (5, 14), (12, 6), (8, 6), (11, 1)])), YELLOW, 2, .15)
 a.save("el_electric")
 a = Art(16)
 a.shade(a.mask(("p", [(6, 3), (13, 4), (12, 14), (5, 13)])), PURPLE, 2)
@@ -294,9 +298,12 @@ def box(x0, y0, x1, y1):
     return ("r", (x0, y0, x1, y1))
 
 
-TYPES = {"offensive": RED, "defensive": BLUE, "supporting": GREEN, "curse": PURPLE, "artefact": GOLD,
-         "event": ramp("#0c3438", "#14585c", "#239490", "#6cd8c4", "#dcfff0")}
-for kind, cols in TYPES.items():
+# Attack cards wear their element, everything else its type.
+FRAMES = {"fire": RED, "defensive": SILVER, "supporting": GREEN, "curse": PURPLE, "artefact": BRONZE,
+          "event": ramp("#0c3438", "#14585c", "#239490", "#6cd8c4", "#dcfff0"), "ice": ICE, "electric": YELLOW}
+for kind, cols in FRAMES.items():
+    if kind == "ice":      # came later: leave the random numbers for the rest of the art as they were
+        dice = nrs.get_state()
     a = Art(168, 244)
     a.flat(a.mask(box(0, 0, 167, 243)), INK)
     a.shade(a.mask(box(2, 2, 165, 241)), GOLD, 4, outline=None, dither=.3)
@@ -319,6 +326,7 @@ for kind, cols in TYPES.items():
     for x, y in ((8, 8), (159, 8), (8, 235), (159, 235), (8, 82), (159, 82)):
         a.shade(a.mask(("p", [(x, y - 6), (x + 6, y), (x, y + 6), (x - 6, y)])), GOLD, 3)
     notch(a.image(), 5).save(OUT / f"frame_{kind}.png")
+nrs.set_state(dice)
 
 a = Art(60, 84)
 a.flat(a.mask(box(0, 0, 59, 83)), INK)
@@ -738,7 +746,7 @@ sheet.save(OUT / "wizard_parts.png")
 
 # ======================= the rest of the deck (56x56, saved by card id) =======================
 ICE = ramp("#1c3a70", "#3470b8", "#62acec", "#a8e0ff", "#f4feff")
-TEAL = TYPES["event"]
+TEAL = FRAMES["event"]
 SKIN = ramp("#5c2c24", "#9a5440", "#d08a64", "#f0b88c", "#ffe0bc")
 NIGHTS = ramp("#0c0a1c", "#1a1638", "#2c2660", "#463c90", "#7468c4")
 
@@ -1358,7 +1366,7 @@ a = Art(16)
 a.shade(a.mask(("r", (6, 2, 9, 13)), ("r", (2, 6, 13, 9))), GREEN, 2, .15)
 a.save("el_supporting")
 a = Art(16)
-a.shade(a.mask(("p", [(7.5, 1), (13, 3), (12, 10), (7.5, 14), (3, 10), (2, 3)])), BLUE, 3, .15)
+a.shade(a.mask(("p", [(7.5, 1), (13, 3), (12, 10), (7.5, 14), (3, 10), (2, 3)])), SILVER, 3, .15)
 a.save("el_defensive")
 
 # ======================= the round table (1280x720, over the backdrop) =======================

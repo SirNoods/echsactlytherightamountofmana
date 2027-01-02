@@ -586,7 +586,7 @@ class House(unittest.TestCase):
         with self.assertRaises(RuleError):
             g.set_house(2, {"supply": 100})
         g.set_house(1, {"supply": 5000, "teams": 1, "junk": 2})
-        self.assertEqual(g.house, {"supply": 999, "react": 5, "return_mana": True, "teams": True})
+        self.assertEqual(g.house, {"supply": 999, "react": 10, "return_mana": True, "teams": True})
         with self.assertRaises(ValueError):
             g.set_house(1, {"supply": "x"})
         g.remove_player(1)

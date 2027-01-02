@@ -62,7 +62,7 @@ class Game:
         self._next_uid = 0
         self._fx_n = 0
         self._pend_n = 0
-        self.house = {"supply": data["mana_pool"], "react": 5, "return_mana": True, "teams": False}
+        self.house = {"supply": data["mana_pool"], "react": 10, "return_mana": True, "teams": False}
         self._clear()
 
     def _clear(self):
@@ -71,7 +71,7 @@ class Game:
         self.pending = None    # the spell being cast, while others may react
         self.queue = []        # redirected damage waiting to be dealt
         self.rules = []        # Curses of Rules in play
-        self.react = 5         # seconds that bystanders get to jump in
+        self.react = 10        # seconds that bystanders get to jump in
         self.turn = 0
         self.exchanges = 0
         self.supply = 0
@@ -108,7 +108,7 @@ class Game:
                       "react": max(0, min(30, int(new["react"]))),
                       "return_mana": bool(new["return_mana"]), "teams": bool(new["teams"])}
 
-    def start(self, supply=None, return_mana=True, teams=False, react=5):
+    def start(self, supply=None, return_mana=True, teams=False, react=10):
         n = len(self.players)
         if self.phase != "lobby":
             raise RuleError("A game is already running.")

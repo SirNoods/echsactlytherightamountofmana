@@ -19,7 +19,12 @@ const DARK := Color("2a1c14")
 const GOLD := Color("ffd84a")
 const GREY := Color("a29ab4")
 const RED := Color("ff8a75")
+const SILVER := Color("dfe3e8")
+const LEAF := Color("9cff8c")
+const KINDS := {"fire": Color("8c1f2c"), "ice": Color("0f6fb8"), "electric": Color("a88400"),
+	"defensive": Color("565a62"), "supporting": Color("1f5a38"), "curse": Color("3a1f66"), "event": Color("14585c")}
 const TEXT_SIZE := 13    # the font lines up with the art pixels at this size
+const BIG := 18          # the prompt above your hand
 const SMALLEST := 9       # long names shrink to this size before they are cut short
 const MAX_NAME := 24     # the same number as in server.py
 const DECK_POS := Vector2(186, 88)
@@ -106,6 +111,9 @@ var letters: Array[Control] = []
 var potion: TextureRect
 var win_panel: Control
 var timer_bar: ColorRect
+var timer_text: Label
+var timer_tick := 0    # the last second we beeped for
+var alarm := Color("e2432f")    # what the edges of the screen glow in when you are needed
 var window_n := 0      # the spell we are timing
 var window_end := 0.0
 var peeked := ""
@@ -245,7 +253,7 @@ func _new_screen(tag: String) -> void:
 	table.visible = tag == "table"
 	for g in glows:
 		g.visible = tag != "table"
-	toast.position.y = {"connect": 300, "lobby": 340}.get(tag, 180)
+	toast.position.y = {"connect": 300, "lobby": 340}.get(tag, 160)
 	lobby_box = null
 	lobby_count = -1
 	if screen:
@@ -283,13 +291,13 @@ func _text_size(text: String, width: float, size: int) -> Vector2:
 
 ## Shrink a label's text until it fits its box. A box of one line never wraps.
 ## What is still too long at the smallest size ends in dots.
-func _fit(l: Label, smallest := SMALLEST) -> Label:
+func _fit(l: Label, smallest := SMALLEST, largest := TEXT_SIZE) -> Label:
 	var font := theme.default_font
-	var one_line := l.size.y < font.get_height(TEXT_SIZE) * 2
+	var one_line := l.size.y < font.get_height(largest) * 2
 	if one_line:
 		l.autowrap_mode = TextServer.AUTOWRAP_OFF
 	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	for size in range(TEXT_SIZE, smallest - 1, -1):
+	for size in range(largest, smallest - 1, -1):
 		l.add_theme_font_size_override("font_size", size)
 		var need := font.get_string_size(l.text, HORIZONTAL_ALIGNMENT_LEFT, -1, size) if one_line \
 			else _text_size(l.text, l.size.x, size)
@@ -653,7 +661,8 @@ func _on_message(msg: Dictionary) -> void:
 				_sync_seats()
 				_check_plan()
 				var n: int = state.pending.n if state.pending else 0
-				if n != window_n:
+				var fresh_spell := n != window_n
+				if fresh_spell:
 					window_n = n
 					window_end = clock + state.react + 1      # the server waits for the card to land
 				if state.peek != "" and state.peek != peeked:
@@ -666,6 +675,8 @@ func _on_message(msg: Dictionary) -> void:
 				if shown != "table":
 					pool = {"shown": float(state.supply), "last": state.supply}
 				_play_fx(news)
+				if fresh_spell and _may_react():
+					_later(clampf(cast_at - clock, 0.0, 3.0), _call_to_react.bind(n))
 				_show_table()
 				_move_things(news)
 
@@ -883,8 +894,13 @@ func _play_fx(events: Array) -> void:
 				if e.pid == my_pid and state.phase == "playing":
 					_later(wait, func():
 						fx.sound("turn")
-						fx.banner("YOUR TURN", GOLD))
+						fx.banner("YOUR TURN", GOLD, 3, 1.0)
+						_nudge())
 					wait += 0.85
+				elif state.phase == "playing":
+					_later(wait, func():
+						if state.get("turn", 0) == e.pid:
+							fx.banner("%s's turn" % _name_of(e.pid), _colour(_player(e.pid)), 2, 0.5))
 			"drink":
 				_on_drink(e.pid, e.amount)
 			"hit":
@@ -940,6 +956,21 @@ func _play_fx(events: Array) -> void:
 	deal_wait = minf(wait, 4.0)
 	if wait > begin:
 		stage_free = clock + wait + 0.2
+
+
+## Make sure nobody misses that the table waits for them.
+func _call_to_react(n: int) -> void:
+	if state.is_empty() or n != window_n or not _may_react():
+		return
+	fx.sound("turn")
+	fx.banner("DEFEND YOURSELF!" if _damage_to(my_pid) else "REACT?", RED if _damage_to(my_pid) else GOLD, 3, 0.5)
+	_nudge()
+
+
+## Flash in the taskbar of anyone who is looking at another window.
+func _nudge() -> void:
+	if not DisplayServer.window_is_focused():
+		DisplayServer.window_request_attention()
 
 
 ## Still standing, as far as the audience has seen?
@@ -1029,11 +1060,11 @@ func _on_drink(pid: int, amount: int) -> void:
 
 func _on_shield(pid: int) -> void:
 	fx.sound("shield")
-	fx.float_text(_centre(pid), "SHIELD", Color("8fdcff"))
+	fx.float_text(_centre(pid), "SHIELD", SILVER)
 	var c := _centre(pid)
 	for i in 40:
 		var way := Vector2.from_angle(i * TAU / 40)
-		fx.bit(c + way * Vector2(46, 34), way * 24, Fx.ICE, 0.6)
+		fx.bit(c + way * Vector2(46, 34), way * 24, Fx.SILVER, 0.6)
 
 
 func _effect(pid: int, text: String, colour: Color, palette: Array, snd: String) -> void:
@@ -1053,7 +1084,7 @@ func _hurt(pid: int, amount: int, palette: Array, snd: String) -> void:
 	fx.sound(snd)
 	fx.burst(_centre(pid), palette, 20 + amount * 12, 130)
 	if amount <= 0:
-		fx.float_text(_centre(pid), "BLOCKED", Color("8fdcff"))
+		fx.float_text(_centre(pid), "BLOCKED", SILVER)
 		return
 	fx.float_text(_centre(pid), "-%d" % amount, Color("ff6a55"), 3)
 	fx.shake = maxf(fx.shake, 2.0 + amount * 1.5)
@@ -1095,7 +1126,7 @@ func _fly_card(id: String, pid: int, held: bool, from: Vector2) -> void:
 
 func _spell_colours(id: String) -> Array:
 	var d: Dictionary = defs[id]
-	return {"artefact": Fx.PARTY, "supporting": Fx.LEAF, "defensive": Fx.ICE, "curse": Fx.HEX}.get(d.type,
+	return {"artefact": Fx.PARTY, "supporting": Fx.LEAF, "defensive": Fx.SILVER, "curse": Fx.HEX}.get(d.type,
 		fx.palette(d.get("element", "")))
 
 
@@ -1124,12 +1155,12 @@ func _process(delta: float) -> void:
 		var blink := fmod(clock + pid * 1.7, 4.3) < 0.13
 		view.wizard.texture = view.shut if blink else view.open
 	for p in pulses:
-		p.modulate.a = 0.7 + 0.3 * sin(clock * 6.0)
+		p.modulate.a = 0.8 + 0.2 * sin(clock * 6.0)
 
 	var danger := 0.0
 	if not state.is_empty() and state.phase != "lobby":
 		danger = _animate_table(delta)
-	vignette.modulate = Color("120d18").lerp(Color("e2432f"), danger)
+	vignette.modulate = Color("120d18").lerp(alarm, danger)
 	vignette.modulate.a = 0.85
 
 
@@ -1254,8 +1285,10 @@ func _animate_table(delta: float) -> float:
 			_show_drawn(c.node, at, delta)
 			continue
 		var goal: Vector2 = c.base
-		if c.uid in [hovered, selected] or c.uid in plan.get("fodder", []):
+		if c.uid in [hovered, selected, plan.get("card", 0)] or c.uid in plan.get("fodder", []):
 			goal.y = 236
+		if c.node.has_node("note"):      # a raised card shows all of its text
+			c.node.get_node("note").visible = goal.y == c.base.y
 		at.pos = at.pos.lerp(goal, 1.0 - exp(-14.0 * delta))
 		c.node.position = at.pos.snappedf(0.5)
 		c.node.z_index = 2 if c.uid == hovered else (1 if goal.y < c.base.y else 0)
@@ -1271,28 +1304,49 @@ func _animate_table(delta: float) -> float:
 		var wob := sin(squash * PI * 3) * squash * 0.25
 		potion.scale = Vector2(1 + wob, 1 - wob)
 	if timer_bar:
-		timer_bar.size.x = 82.0 * clampf((window_end - clock) / maxf(1.0, state.react), 0.0, 1.0)
+		_tick()
 	if win_panel:
 		win_panel.visible = clock >= over_at
 		if win_panel.visible and randf() < delta * 40:
 			fx.bit(Vector2(randf() * 640, -4), Vector2(randf_range(-20, 20), 40), Fx.PARTY, 4.0, 30)
 
 	var me := _me()
+	alarm = Color("e2432f")
 	if me.is_empty() or not me.alive or state.phase != "playing":
 		return 0.0
 	var pend: Variant = state.pending
+	if pend and my_pid in pend.watching:
+		alarm = GOLD
+		return 0.4 + 0.2 * sin(clock * 6.0)
 	if me.debt > 0 or state.bill or (pend and my_pid in pend.waiting):
 		return 0.6 + 0.3 * sin(clock * 6.0)
 	return 0.35 + 0.1 * sin(clock * 4.0) if me.health <= 3 else 0.0
 
 
+## The time left to react runs down, turns red and beeps for the last three seconds.
+func _tick() -> void:
+	var left := clampf(window_end - clock, 0.0, state.react)
+	timer_bar.size.x = timer_bar.get_meta("wide") * left / maxf(1.0, state.react)
+	timer_bar.color = RED if left <= 3.0 else GOLD
+	timer_text.text = "%ds" % ceili(left)
+	timer_text.add_theme_color_override("font_color", timer_bar.color)
+	if ceili(left) != timer_tick:
+		timer_tick = ceili(left)
+		if timer_tick in [1, 2, 3] and _may_react():
+			fx.sound("click")
+
+
 # ---- the table ----------------------------------------------------------
 
-func _me() -> Dictionary:
+func _player(pid: int) -> Dictionary:
 	for p in state.players:
-		if p.pid == my_pid:
+		if p.pid == pid:
 			return p
 	return {}
+
+
+func _me() -> Dictionary:
+	return _player(my_pid)
 
 
 func _card_in_hand(uid: int) -> Dictionary:
@@ -1406,6 +1460,8 @@ func _show_table() -> void:
 	potion.pivot_offset = Vector2(24, 46)
 	if drink.disabled:
 		potion.modulate = Color(0.4, 0.4, 0.45)
+	if _should_drink(me):
+		pulses.append(_rim(drink, Color("8fdcff"), -1, 2))
 	_label("DRINK", Rect2(54, 34, 64, 12), GOLD, true, drink)
 	_label("[Space]", Rect2(54, 50, 64, 12), GREY, true, drink)
 	var icon := _button("", Rect2(612, 2, 24, 24), _toggle_sound)
@@ -1418,8 +1474,8 @@ func _show_table() -> void:
 	_sprite("flash_off" if spells.calm else "flash_on", Vector2(6, 7), icon)
 
 	_hand(me)
-	_action_bar(me)
 	_show_arrows()
+	_action_bar(me)
 	if state.phase == "over":
 		win_panel = _panel(Rect2(150, 96, 340, 124), "panel_turn")
 		win_panel.visible = false
@@ -1454,7 +1510,7 @@ func _middle() -> void:
 		spot.visible = clock >= event_at
 		_label(d.text, Rect2(4, 25, 68, 55), INK, true, spot)
 
-	var y := 163
+	var y := 161
 	for rule in state.rules:
 		var row := _bare_button(Rect2(196, y, 248, 13), _on_rule_clicked.bind(rule.uid))
 		var strip := ColorRect.new()
@@ -1467,7 +1523,7 @@ func _middle() -> void:
 		var words := _label(rule.text, Rect2(33, 0, 212, 12), Color("e0b0ff"), false, row)
 		words.autowrap_mode = TextServer.AUTOWRAP_OFF
 		words.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		y += 13
+		y += 13 if state.rules.size() < 3 else 11
 
 	if state.pending and state.pending.card != "":
 		cast_card = _card_visual(state.pending.card, screen)
@@ -1490,9 +1546,13 @@ func _plate(text: String, at: Vector2, colour: Color, pulse := false) -> Label:
 	return l
 
 
-func _type_colour(id: String) -> Color:
-	return {"offensive": Color("5c1a24"), "supporting": Color("1f5a38"), "curse": Color("3a1f66"),
-		"defensive": Color("1f3f86"), "event": Color("14585c")}.get(defs[id].type, Color("6a4218"))
+## What a card is coloured by: attacks by their element, the rest by their type.
+func _kind(d: Dictionary) -> String:
+	return d.element if d.type == "offensive" else d.type
+
+
+func _card_colour(id: String) -> Color:
+	return KINDS.get(_kind(defs[id]), Color("603820"))
 
 
 ## The latest news in the corner. Click it for more.
@@ -1581,7 +1641,7 @@ func _chip(id: String, pos: Vector2, parent: Node, action: Callable, lit := fals
 	edge.mouse_filter = MOUSE_FILTER_IGNORE
 	b.add_child(edge)
 	var back := ColorRect.new()
-	back.color = _type_colour(id)
+	back.color = _card_colour(id)
 	back.position = Vector2.ONE
 	back.size = Vector2(15, 15)
 	back.mouse_filter = MOUSE_FILTER_IGNORE
@@ -1628,8 +1688,10 @@ func _plaque(p: Dictionary, rect: Rect2) -> Button:
 	for style in ["normal", "hover", "pressed"]:
 		b.add_theme_stylebox_override(style, _skin(skin))
 	_rim(b, _seat_colour(p), 2, 1)
-	# Whose turn it is, and who can be picked, glows around the outside.
-	if skin in ["panel_turn", "panel_target"]:
+	# Whose turn it is, and who can be picked or is being hit, glows around the outside.
+	if steps.is_empty() and state.pending and (p.pid in state.pending.targets or _damage_to(p.pid)):
+		pulses.append(_rim(b, Color("ff6a55"), -2, 2))
+	elif skin in ["panel_turn", "panel_target"]:
 		pulses.append(_rim(b, GOLD if skin == "panel_turn" else Color("ff6a55"), -2, 2))
 	return b
 
@@ -1685,8 +1747,38 @@ func _status(p: Dictionary, rect: Rect2, parent: Node) -> void:
 		pulses.append(_label("OWES %d" % p.debt, rect, RED, false, parent))
 	elif _damage_to(p.pid) > 0:
 		pulses.append(_label("-%d?" % _damage_to(p.pid), rect, RED, false, parent))
-	elif p.pid in state.busy:
+	elif _preview(p) != "":
+		pulses.append(_label(_preview(p), rect, LEAF if _preview(p).begins_with("+") else RED, false, parent))
+	elif p.pid in state.busy or state.pending and p.pid in state.pending.waiting:
 		pulses.append(_label("deciding...", rect, GOLD, false, parent))
+
+
+## What the card you are about to play would do to this wizard.
+func _preview(p: Dictionary) -> String:
+	var uid: int = plan.get("card", selected)
+	if not _my_move() or _card_in_hand(uid).is_empty() or _card_in_hand(uid).why != "":
+		return ""
+	var d: Dictionary = defs[_card_in_hand(uid).id]
+	if p.pid in plan.get("targets", []):
+		return "chosen"
+	var shielded: bool = p.effects.any(func(e): return defs[e.id].has("field"))
+	var hit: bool = not shielded and p.alive and (d.get("target", "") == "all"
+		or d.get("target", "") == "others" and p.pid != my_pid)
+	if not hit and not (_step() in ["target", "second"] and _is_goal(p)):
+		return ""
+	if d.has("heal"):
+		return "+%d health" % mini(d.heal, 10 - p.health)
+	if not d.has("damage"):
+		return ""
+	var element: String = d.get("element", "")
+	var amount: int = d.damage
+	if state.event and defs[state.event.id].get("storm", "") == element:
+		amount += 1
+	if _me().artefacts.any(func(a): return defs[a.id].get("boost", "") == element):
+		amount += 1
+	if p.artefacts.any(func(a): return defs[a.id].get("resist", "") == element):
+		amount -= 1
+	return "-%d health" % maxi(0, amount)
 
 
 ## Another wizard at the table, with their hidden hand and their things in front of them.
@@ -1766,14 +1858,14 @@ func _my_move() -> bool:
 	return state.phase == "playing" and state.turn == my_pid and not state.pending and state.busy.is_empty()
 
 
+## Everything you can do right now: one prompt that names the next step, and its buttons.
 func _action_bar(me: Dictionary) -> void:
 	if state.phase != "playing" or not me.alive:
 		return
 	_button("Tap out", Rect2(540, 2, 70, 24), _ask_tap_out)
 	var pend: Variant = state.pending
-	var pass_on := func(): net.send({"t": "pass"})
 	if steps:
-		_hint(_step_hint(), true)
+		_prompt(_step_hint(), _step_detail(), true)
 		var row := []
 		if _step() == "second":
 			row.append(["Just one", _step_done])
@@ -1781,56 +1873,141 @@ func _action_bar(me: Dictionary) -> void:
 			row.append(["The spell!", _on_thing_clicked.bind("spell", 0), true])
 		_buttons(row + [["Cancel", _cancel]])
 	elif me.debt:
-		_hint("You owe %d mana. Drink, or:" % me.debt, true)
+		_prompt("You owe %d mana" % me.debt, "Drink it off, or pay with your health.", true)
 		_buttons([["Lose %d health" % me.debt, func(): net.send({"t": "take_damage"})]])
 	elif state.bill:
 		_bill_bar(state.bill)
 	elif _may_react():
-		var hurt := _damage_to(my_pid)
-		if my_pid in pend.waiting and hurt > 0:
-			_hint("%s! %d damage to you. Defend yourself or:" % [pend.name, hurt], true)
-			_buttons([["Take it", pass_on]])
-		else:
-			_hint("%s. React, or:" % _pending_text(pend), true)
-			_buttons([["Let it be", pass_on]])
-			if my_pid in pend.watching:
-				timer_bar = ColorRect.new()
-				timer_bar.color = GOLD
-				timer_bar.position = Vector2(270, 233)
-				timer_bar.size = Vector2(100, 2)
-				timer_bar.mouse_filter = MOUSE_FILTER_IGNORE
-				screen.add_child(timer_bar)
+		_react_bar(pend)
 	elif _holding_up() != "":
-		_hint("%s lost connection. Wait, or click their panel." % _holding_up(), true)
+		_prompt("%s lost connection" % _holding_up(), "Wait for them, or click their panel.", true)
 	elif pend:
-		_hint("%s. Waiting for reactions..." % _pending_text(pend))
+		_prompt(_pending_text(pend), _waiting_text(pend), false, pend.waiting.is_empty())
 	elif state.busy:
-		_hint("Waiting for %s to decide..." % (
-			" and ".join(state.busy.map(_name_of)) if state.busy.size() < 4 else "%d wizards" % state.busy.size()))
+		_prompt("Waiting for %s to decide" % _names(state.busy))
 	elif state.turn != my_pid:
 		if selected and _anytime(defs[_card_in_hand(selected).id]):
-			_buttons([["Play", _on_play, true, _card_in_hand(selected).why != ""]])
+			_choice_bar(me)
 		else:
-			_hint("%s's turn. You can still drink." % _name_of(state.turn))
+			_prompt("%s's turn" % _name_of(state.turn), "You can already drink for your own.")
 	else:
-		_button("End turn", Rect2(514, 234, 122, 26), func():
+		var ready: bool = state.hand.any(func(c): return _usable(c, me))
+		var end := _button("End turn", Rect2(514, 229, 122, 31), func():
 			_reset_choice()
-			net.send({"t": "end"}), null, true)
+			net.send({"t": "end"}), null, not ready)
+		end.add_theme_font_size_override("font_size", BIG)
+		if not ready and not selected:
+			pulses.append(_rim(end, GOLD, -1, 2))
 		if selected:
-			_buttons([["Play", _on_play, true, _card_in_hand(selected).why != ""],
-				["Discard", func(): net.send({"t": "discard", "card": selected})],
-				["Exchange (%d)" % state.exchange_cost, func(): net.send({"t": "exchange", "card": selected})]])
+			_choice_bar(me)
+		elif ready:
+			_prompt("Your turn: play a glowing card", "End your turn when you are done.", true)
+		elif _should_drink(me):
+			_prompt("Your turn: drink to play cards", "Or end your turn.", true)
 		else:
-			_hint("Your turn. Pick a card.", true)
+			_prompt("Nothing to play: end your turn", "Or click a card to discard or exchange it.", true)
+
+
+## What to do with the card you picked.
+func _choice_bar(me: Dictionary) -> void:
+	var card := _card_in_hand(selected)
+	var d: Dictionary = defs[card.id]
+	var short := _short_of(card, me)
+	if card.why != "":
+		_prompt("You can't play %s now" % d.name, card.why)
+	elif short:
+		_prompt("%s needs %d more mana" % [d.name, short], "Drink with the potion or Space.", true)
+	else:
+		_prompt("Play %s?" % d.name, d.text.replace("\n", " "), true)
+	var row := [["Play", _on_play, true, card.why != "" or short > 0]]
+	if _my_move():
+		row += [["Discard", func(): net.send({"t": "discard", "card": selected})],
+			["Exchange (%d)" % state.exchange_cost, func(): net.send({"t": "exchange", "card": selected}), false,
+				me.mana < state.exchange_cost]]
+	_buttons(row + [["Cancel", _cancel]])
+
+
+## A spell is on the table and you hold something that could answer it.
+func _react_bar(pend: Dictionary) -> void:
+	var hurt := _damage_to(my_pid)
+	var ready: bool = state.hand.any(func(c): return _usable(c, _me()))
+	var timed: bool = my_pid in pend.watching
+	var advice := "Play a glowing card" if ready else "Drink to afford your reaction"
+	if hurt:
+		advice += " to defend yourself, or take it." if ready else ", or take it."
+	else:
+		advice += ", or let it be."
+	_prompt(_pending_text(pend), advice, true, timed)
+	_buttons([["Take it" if hurt else "Let it be", func(): net.send({"t": "pass"})]])
+
+
+## How much mana is missing for a card that could be played otherwise.
+func _short_of(card: Dictionary, me: Dictionary) -> int:
+	var d: Dictionary = defs[card.id]
+	return 0 if card.why != "" or _can_chain(d) else maxi(0, _cost(d) - me.mana)
+
+
+## Is mana the only thing that stands between you and your next card?
+func _should_drink(me: Dictionary) -> bool:
+	if state.phase != "playing" or not me.alive or steps or state.bill or state.supply <= 0:
+		return false
+	if me.debt:
+		return true
+	if not (_my_move() or _may_react()):
+		return false
+	if selected:
+		return _short_of(_card_in_hand(selected), me) > 0
+	return state.hand.any(func(c): return _short_of(c, me) > 0) and not state.hand.any(func(c): return _usable(c, me))
+
+
+## The one place that says what is going on and what to do next. It grows upwards from your hand.
+func _prompt(title: String, detail := "", loud := false, timed := false) -> void:
+	if not loud and not timed and state.rules:
+		detail = ""      # leave the rules on the table readable
+	var font := theme.default_font
+	# With six or more opponents the lowest seats reach down here.
+	var most := 262.0 if state.players.size() > 6 else 400.0
+	var wide := maxf(font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, BIG).x,
+		font.get_string_size(detail, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT_SIZE).x)
+	wide = ceilf(clampf(wide + 20, 220 if timed else 120, most) / 2) * 2
+	var tall := 20 + (14 if detail else 0) + (11 if timed else 0)
+	var box := _panel(Rect2(320 - wide / 2, 208 - tall, wide, tall))
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.07, 0.05, 0.1, 0.92)
+	style.border_color = GOLD if loud else Color("5c546e")
+	style.set_border_width_all(1)
+	box.add_theme_stylebox_override("panel", style)
+	box.mouse_filter = MOUSE_FILTER_IGNORE
+	_fit(_label(title, Rect2(4, 1, wide - 8, 18), GOLD if loud else INK, true, box), SMALLEST, BIG)
+	if loud:
+		pulses.append(_rim(box, GOLD, -1, 1))
+	if detail:
+		_fit(_label(detail, Rect2(4, 18, wide - 8, 14), INK, true, box))
+	if timed:
+		var y := tall - 10
+		var track := ColorRect.new()
+		track.color = Color("2a2438")
+		track.position = Vector2(8, y)
+		track.size = Vector2(wide - 40, 6)
+		track.mouse_filter = MOUSE_FILTER_IGNORE
+		box.add_child(track)
+		timer_bar = ColorRect.new()
+		timer_bar.set_meta("wide", track.size.x)
+		timer_bar.size = track.size
+		timer_bar.mouse_filter = MOUSE_FILTER_IGNORE
+		track.add_child(timer_bar)
+		timer_text = _label("", Rect2(wide - 30, y - 4, 26, 13), GOLD, true, box)
+		_tick()
 
 
 ## A centred row of [text, action, gold, disabled] above your hand.
 func _buttons(row: Array) -> void:
-	var x := 320 - row.size() * 50
+	var wide := 100 if row.size() < 4 else 96      # four just fit beside End turn
+	var x := 320 - row.size() * wide / 2
 	for o in row:
-		var b := _button(o[0], Rect2(x + 1, 208, 98, 24), o[1], null, o.size() > 2 and o[2])
+		var b := _button(o[0], Rect2(x + 1, 210, wide - 2, 24), o[1], null, o.size() > 2 and o[2])
 		b.disabled = o.size() > 3 and o[3]
-		x += 100
+		x += wide
 
 
 ## Somebody who dropped out while the game can't go on without them.
@@ -1843,69 +2020,101 @@ func _holding_up() -> String:
 
 
 func _name_of(pid: int) -> String:
-	for p in state.players:
-		if p.pid == pid:
-			return p.name
-	return "someone"
+	return _player(pid).get("name", "someone")
 
 
+## Who is casting what at whom. Long names can push the caster out: the arrows still show them.
 func _pending_text(pend: Dictionary) -> String:
-	var text := "%s: %s" % [_name_of(pend.caster), pend.name]
-	if pend.targets.size() == 1:
-		text += " on " + ("you" if pend.targets[0] == my_pid else _name_of(pend.targets[0]))
-	return text
+	var whom: Array = pend.targets.duplicate()
+	for hit in pend.damage:
+		if hit.pid not in whom:
+			whom.append(hit.pid)
+	var text: String = pend.name
+	if whom:
+		text += " at " + _names(whom)
+	if _damage_to(my_pid):
+		text += ": -%d health" % _damage_to(my_pid) if whom.size() == 1 else ", you lose %d" % _damage_to(my_pid)
+	var full := ("You cast " if pend.caster == my_pid else _name_of(pend.caster) + " casts ") + text
+	if pend.card == "":      # a redirected spell
+		full = text
+	var room := 250.0 if state.players.size() > 6 else 388.0
+	return full if theme.default_font.get_string_size(full, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT_SIZE).x <= room else text
+
+
+func _waiting_text(pend: Dictionary) -> String:
+	return "Waiting for %s to react" % _names(pend.waiting if pend.waiting else pend.watching)
+
+
+## "you", "Ann and you" or "4 wizards".
+func _names(pids: Array) -> String:
+	if pids.size() > 2:
+		return "%d wizards%s" % [pids.size(), ", you too" if my_pid in pids else ""]
+	return " and ".join(pids.map(func(pid): return "you" if pid == my_pid else _name_of(pid)))
 
 
 func _step_hint() -> String:
 	match _step():
 		"burn":
 			var need: String = steps[0].get_slice(":", 1)
-			return "Burn %s %s card as the cost." % ["an" if need in ["ice", "electric"] else "a", need]
+			return "Discard %s %s card to pay" % ["an" if need in ["ice", "electric"] else "a", need]
 		"guard":
-			return "Click the wizard to protect."
+			return "Click the wizard to protect"
 		"goal":
-			return "Click who should get it instead."
+			return "Click who gets it instead"
 		"second":
-			return "Click a second wizard, or:"
+			return "Click a second wizard"
 		"aim":
-			return "Click any card on the table."
+			return "Click any card on the table"
 		"swap":
-			return "Pick the card to swap."
+			return "Pick the card to swap"
 		"culprit":
 			return "Who broke the rule?"
 		"rule":
 			return "Write your rule."
-	return "Click another wizard." if plan.get("not_me", false) else "Click a wizard (yourself is allowed)."
+	return "Choose a target: click a wizard"
+
+
+## Which card this is for, how far along you are and what it will do.
+func _step_detail() -> String:
+	if not plan.has("card"):
+		return ""
+	var d: Dictionary = defs[_card_in_hand(plan.card).id]
+	if _step() == "aim":
+		return ""      # rules on the table must stay clickable
+	var text: String = d.name
+	if plan.get("total", 1) > 1:
+		text += ", step %d of %d" % [plan.total - steps.size() + 1, plan.total]
+	if _step() == "target":
+		text += ". " + ("Not yourself." if plan.not_me else "You can pick yourself too.")
+	elif _step() == "burn":
+		text += ". Click a glowing card."
+	return text
 
 
 func _bill_bar(bill: Dictionary) -> void:
 	var options := []
 	match bill.k:
 		"health":
-			_hint("You are about to lose %d health." % bill.amount, true)
+			_prompt("You are about to lose %d health" % bill.amount, "", true)
 			options = [["Take it", "take"]]
 			if bill.focus:
 				options.append(["Lose mana", "mana"])
 		"mana":
-			_hint("You are about to lose %d mana." % bill.amount, true)
+			_prompt("You are about to lose %d mana" % bill.amount, "", true)
 			options = [["Take it", "take"]]
 		"visit":
-			_hint("The Archmage is here. Drink right now, or:", true)
+			_prompt("The Archmage is here: drink now!", "Or lose mana.", true)
 			options = [["Lose %d mana" % bill.amount, "take"]]
 		"transmute":
-			_hint("Trade %d health for 1 mana?" % bill.amount, true)
+			_prompt("Trade %d health for 1 mana?" % bill.amount, "", true)
 			options = [["Trade", "trade"], ["No thanks", "take"]]
 		"discard":
-			_hint("Pick %d card%s to discard." % [bill.amount, "s" if bill.amount > 1 else ""], true)
+			_prompt("Pick %d card%s to discard" % [bill.amount, "s" if bill.amount > 1 else ""], "Click them in your hand.", true)
 		"steal":
-			_hint("This is their hand. Pick a card to steal.", true)
+			_prompt("Pick a card to steal", "This is their hand.", true)
 	if bill.cap:
 		options.append(["Magic Cap", "cap"])
 	_buttons(options.map(func(o): return [o[0], func(): net.send({"t": "answer", "how": o[1]}), o[1] == "cap"]))
-
-
-func _hint(text: String, urgent := false) -> void:
-	_plate(text, Vector2(320, 193), GOLD if urgent else INK, urgent)
 
 
 func _toggle_flashes() -> void:
@@ -1925,7 +2134,7 @@ func _card_visual(id: String, parent: Node, affordable := true) -> Control:
 	c.size = Vector2(84, 122)
 	c.mouse_filter = MOUSE_FILTER_IGNORE
 	parent.add_child(c)
-	_sprite("frame_" + d.type, Vector2.ZERO, c)
+	_sprite("frame_" + _kind(d), Vector2.ZERO, c)
 	var title := _label(d.name, Rect2(4, 3, 76, 23), INK, true, c)
 	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_sprite(id, Vector2(28, 27), c)
@@ -1934,12 +2143,28 @@ func _card_visual(id: String, parent: Node, affordable := true) -> Control:
 		"defensive": "defence"}.get(d.type, d.type)
 	_label(kind.capitalize(), Rect2(4, 105, 76, 12), INK, true, c)
 	if d.has("cost"):      # beside the picture, so it shows while the card is tucked away
+		_box(Rect2(5, 27, 22, 14), Color(0.07, 0.05, 0.1, 0.8), c)
 		_label(str(_cost(d)), Rect2(8, 28, 10, 12), INK if affordable else RED, false, c)
 		_sprite("drop", Vector2(16, 30), c)
+		# The cards it eats, each as a tiny card in its own colour. On the left, where the next card
+		# in your hand does not cover them.
 		var needs: Array = d.get("discard", [])
 		for i in needs.size():
-			_sprite("el_" + needs[i], Vector2(68, 29 + i * 9), c)
+			var at: Vector2 = Vector2(5 + i * 13, 42)
+			_box(Rect2(at, Vector2(12, 14)), GOLD, c)
+			_box(Rect2(at + Vector2.ONE, Vector2(10, 12)), KINDS[needs[i]].darkened(0.35), c)
+			_sprite("el_" + needs[i], at + Vector2(2, 3), c)
 	return c
+
+
+func _box(rect: Rect2, colour: Color, parent: Node) -> ColorRect:
+	var b := ColorRect.new()
+	b.color = colour
+	b.position = rect.position
+	b.size = rect.size
+	b.mouse_filter = MOUSE_FILTER_IGNORE
+	parent.add_child(b)
+	return b
 
 
 func _usable(card: Dictionary, me: Dictionary) -> bool:
@@ -1969,17 +2194,32 @@ func _hand(me: Dictionary) -> void:
 	var delay := deal_wait
 	var known := {}
 	var fresh := []
+	# Only when you have something to choose do cards glow, sit higher, or say what they lack.
+	var choosing: bool = me.alive and state.phase == "playing" and (_my_move() or _may_react() or steps or state.bill)
 	for i in count:
 		var card: Dictionary = shown_cards[i]
 		var d: Dictionary = defs[card.id]
 		# Tucked under the edge of the screen in a slight arc, until you point at one.
 		var bow := absf(i - (count - 1) / 2.0)
 		var base := Vector2(left + i * step, 236 if state.offer else 288 + roundi(bow * bow * 0.8))
+		var taken: bool = card.uid == plan.get("card", 0) or card.uid in plan.get("fodder", [])
+		var lit: bool = choosing and not taken and _usable(card, me)
+		if lit and not state.offer:
+			base.y -= 10
 		var b := _bare_button(Rect2(base, Vector2(84, 122)), _on_card_pressed.bind(card.uid))
 		b.tooltip_text = _tip(d)
 		var pic := _card_visual(card.id, b, me.mana >= _cost(d))
 		if not _usable(card, me):
-			pic.modulate = Color(0.72, 0.68, 0.76)
+			pic.modulate = Color(0.5, 0.46, 0.55) if choosing else Color(0.72, 0.68, 0.76)
+		if lit:
+			pulses.append(_rim(b, GOLD, -1, 2))
+		elif choosing and steps.is_empty() and not state.bill and _short_of(card, me):
+			pic.modulate = Color(0.8, 0.78, 0.86)
+			var seen := minf(76, step - 5) if i < count - 1 else 76.0      # the next card covers the rest
+			var note := _box(Rect2(4, 57, 76, 13), Color(0.05, 0.16, 0.3, 0.95), b)
+			note.name = "note"
+			_fit(_label(("Drink %d more" if seen > 48 else "Drink %d") % _short_of(card, me),
+				Rect2(1, 0, seen - 2, 13), Color("8fdcff"), true, note))
 		if not card_at.has(card.uid):
 			delay += 0.12
 			card_at[card.uid] = {"pos": DECK_POS - Vector2(20, 30), "delay": delay}
@@ -2186,7 +2426,7 @@ func _on_card_clicked(uid: int) -> void:
 	_reset_choice()
 	selected = 0 if again else uid
 	_show_table()
-	if selected and card.why != "":
+	if selected and card.why != "" and not _my_move():      # in your turn the prompt explains it
 		_refuse(uid, card.why)
 
 
@@ -2230,6 +2470,7 @@ func _on_play() -> void:
 			steps.append("target")
 		if d.get("target", "") == "two":
 			steps.append("second")
+	plan.total = steps.size()
 	_next_step()
 
 

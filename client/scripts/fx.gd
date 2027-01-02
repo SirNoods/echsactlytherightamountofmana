@@ -3,7 +3,8 @@ extends Control
 
 const FIRE := [Color("fff0b0"), Color("ffd84a"), Color("f28c28"), Color("e2432f")]
 const ICE := [Color("ffffff"), Color("8fdcff"), Color("3f7de0")]
-const VOLT := [Color("ffffff"), Color("ffd84a"), Color("8fdcff")]
+const VOLT := [Color("ffffff"), Color("fff05a"), Color("f0c800")]
+const SILVER := [Color("ffffff"), Color("c4c9cf"), Color("8c9199")]
 const MANA := [Color("8fdcff"), Color("3f7de0"), Color("ffffff")]
 const LEAF := [Color("b8ffa8"), Color("5fbf5a"), Color("ffffff")]
 const HEX := [Color("d890ff"), Color("8a4fc8"), Color("4b2a7b")]
@@ -100,22 +101,23 @@ func notice(pos: Vector2, text: String) -> void:
 	t.tween_callback(l.queue_free)
 
 
-func banner(text: String, colour: Color) -> void:
+func banner(text: String, colour: Color, size_mult := 3, stay := 0.55) -> void:
 	var strip := ColorRect.new()
 	strip.color = Color(0.07, 0.05, 0.1, 0.85)
-	strip.position = Vector2(0, 126)
-	strip.size = Vector2(640, 40)
-	strip.pivot_offset = Vector2(320, 20)
+	var tall := 12 * size_mult + 4
+	strip.position = Vector2(0, 146 - tall / 2.0)
+	strip.size = Vector2(640, tall)
+	strip.pivot_offset = Vector2(320, tall / 2.0)
 	strip.scale.y = 0.0
 	strip.mouse_filter = MOUSE_FILTER_IGNORE
 	add_child(strip)
-	var l := _text(text, colour, 3)
-	var centre := roundf(320 - l.size.x * 1.5)
-	l.position = Vector2(-l.size.x * 3, 130)
+	var l := _text(text, colour, size_mult)
+	var centre := roundf(320 - l.size.x * size_mult / 2.0)
+	l.position = Vector2(-l.size.x * size_mult, 146 - l.size.y * size_mult / 2.0)
 	var t := create_tween()
 	t.tween_property(strip, "scale:y", 1.0, 0.12)
 	t.parallel().tween_property(l, "position:x", centre, 0.25).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BACK)
-	t.tween_interval(0.55)
+	t.tween_interval(stay)
 	t.tween_property(l, "position:x", 660.0, 0.2).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
 	t.parallel().tween_property(strip, "scale:y", 0.0, 0.2)
 	t.tween_callback(strip.queue_free)
