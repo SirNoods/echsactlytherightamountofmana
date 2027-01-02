@@ -124,6 +124,72 @@ func banner(text: String, colour: Color, size_mult := 3, stay := 0.55) -> void:
 	t.tween_callback(l.queue_free)
 
 
+## Whose turn it is: a band in their colour sweeps in, their wizard strides along and the name slams down.
+func turn(text: String, colour: Color, portrait: Texture2D, stay: float) -> void:
+	var at := 116.0
+	var band := Control.new()
+	band.position = Vector2(0, at)
+	band.size = Vector2(640, 56)
+	band.pivot_offset = Vector2(320, 28)
+	band.scale.y = 0.0
+	band.mouse_filter = MOUSE_FILTER_IGNORE
+	add_child(band)
+	for part in [[0, 56, Color(0.07, 0.05, 0.1, 0.9)], [0, 2, colour], [54, 2, colour], [4, 1, colour.darkened(0.4)],
+			[51, 1, colour.darkened(0.4)]]:
+		var strip := ColorRect.new()
+		strip.position.y = part[0]
+		strip.size = Vector2(640, part[1])
+		strip.color = part[2]
+		strip.mouse_filter = MOUSE_FILTER_IGNORE
+		band.add_child(strip)
+	var l := _text(text, colour, 1)
+	var big := 4.0
+	while big > 1.5 and l.size.x * big > 500:      # long names
+		big -= 0.5
+	l.pivot_offset = l.size / 2
+	l.position = (Vector2(348, at + 28) - l.size / 2).round()
+	l.modulate.a = 0.0
+	l.scale = Vector2.ONE * big * 2
+	var w := TextureRect.new()
+	w.texture = portrait
+	w.scale = Vector2(2, 2)
+	w.mouse_filter = MOUSE_FILTER_IGNORE
+	add_child(w)
+	var goal := 348 - l.size.x * big / 2 - 76
+	w.position = Vector2(-80, at - 12)
+	var t := create_tween()
+	t.tween_property(band, "scale:y", 1.0, 0.12)
+	t.parallel().tween_property(w, "position:x", goal, 0.32).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BACK)
+	t.parallel().tween_property(l, "modulate:a", 1.0, 0.1).set_delay(0.12)
+	t.parallel().tween_property(l, "scale", Vector2.ONE * big, 0.2).set_delay(0.12).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
+	t.tween_callback(func():
+		shake = maxf(shake, 3.0)
+		burst(Vector2(348, at + 28), [Color.WHITE, colour, colour.darkened(0.3)], 50, 200, 0))
+	# A glint runs through the band and sparks fly off its edges.
+	var glint := Control.new()
+	glint.position.x = -60
+	for i in 6:      # brightest in the middle
+		var ray := ColorRect.new()
+		ray.color = Color(1, 1, 1, 0.06)
+		ray.position.x = i * 4
+		ray.size = Vector2(48 - i * 8, 56)
+		ray.mouse_filter = MOUSE_FILTER_IGNORE
+		glint.add_child(ray)
+	band.add_child(glint)
+	band.clip_contents = true
+	var sparks := func(x: float):
+		glint.position.x = x
+		for y in [at, at + 56]:
+			bit(Vector2(x, y), Vector2(randf_range(-60, 10), -40 if y == at else 40), [Color.WHITE, colour], 0.5)
+	t.tween_method(sparks, -60.0, 680.0, minf(stay, 0.5))
+	t.tween_interval(maxf(0.01, stay - 0.5))
+	t.tween_property(w, "position:x", 660.0, 0.25).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
+	t.parallel().tween_property(l, "modulate:a", 0.0, 0.2)
+	t.parallel().tween_property(band, "scale:y", 0.0, 0.2).set_delay(0.08)
+	for node in [band, l, w]:
+		t.tween_callback(node.queue_free)
+
+
 func _process(delta: float) -> void:
 	shake = move_toward(shake, 0.0, delta * 18.0)
 	for b in _bits:

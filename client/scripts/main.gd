@@ -114,6 +114,7 @@ var timer_bar: ColorRect
 var timer_text: Label
 var main_text := ""     # what the main button says, and since when
 var main_since := 0.0
+var prompt_at := "right"   # right, left or centre. F2 switches it while we try them out
 var timer_tick := 0    # the last second we beeped for
 var alarm := Color("e2432f")    # what the edges of the screen glow in when you are needed
 var window_n := 0      # the spell we are timing
@@ -894,16 +895,9 @@ func _play_fx(events: Array) -> void:
 				event_at = clock + wait + 1.5
 				wait += 1.7
 			"turn":
-				if e.pid == my_pid and state.phase == "playing":
-					_later(wait, func():
-						fx.sound("turn")
-						fx.banner("YOUR TURN", GOLD, 3, 1.0)
-						_nudge())
-					wait += 0.85
-				elif state.phase == "playing":
-					_later(wait, func():
-						if state.get("turn", 0) == e.pid:
-							fx.banner("%s's turn" % _name_of(e.pid), _colour(_player(e.pid)), 2, 0.5))
+				if state.phase == "playing":
+					_later(wait, _announce_turn.bind(e.pid))
+					wait += 1.2 if e.pid == my_pid else 0.7
 			"drink":
 				_on_drink(e.pid, e.amount)
 			"hit":
@@ -959,6 +953,18 @@ func _play_fx(events: Array) -> void:
 	deal_wait = minf(wait, 4.0)
 	if wait > begin:
 		stage_free = clock + wait + 0.2
+
+
+func _announce_turn(pid: int) -> void:
+	if state.get("turn", 0) != pid:
+		return      # over already
+	var p := _player(pid)
+	var mine := pid == my_pid
+	if mine:
+		fx.sound("turn")
+		_nudge()
+	fx.turn("YOUR TURN" if mine else "%s'S TURN" % p.name.to_upper(), GOLD if mine else _colour(p),
+		Wizard.tex(p.look), 1.0 if mine else 0.6)
 
 
 ## Make sure nobody misses that the table waits for them.
@@ -1754,7 +1760,7 @@ func _status(p: Dictionary, rect: Rect2, parent: Node) -> void:
 	elif _damage_to(p.pid) > 0:
 		pulses.append(_label("-%d?" % _damage_to(p.pid), rect, RED, false, parent))
 	elif _preview(p) != "":
-		pulses.append(_label(_preview(p), rect, LEAF if _preview(p).begins_with("+") else RED, false, parent))
+		pulses.append(_label(_preview(p), rect, RED if _preview(p).begins_with("-") else LEAF, false, parent))
 	elif p.pid in state.busy or state.pending and p.pid in state.pending.waiting:
 		pulses.append(_label("deciding...", rect, GOLD, false, parent))
 
@@ -1773,7 +1779,8 @@ func _preview(p: Dictionary) -> String:
 	if not hit and not (_step() in ["target", "second"] and _is_goal(p)):
 		return ""
 	if d.has("heal"):
-		return "+%d health" % mini(d.heal, 10 - p.health)
+		var room: int = mini(d.heal, 10 - p.health)
+		return "+%d health" % room if room > 0 else "full health"
 	if not d.has("damage"):
 		return ""
 	var element: String = d.get("element", "")
@@ -1880,6 +1887,7 @@ func _action_bar(me: Dictionary) -> void:
 		_buttons(row + [["Cancel", _cancel]])
 		_main_button("End turn" if _my_move() else ("Take it" if _damage_to(my_pid) else "Pass"))
 	elif me.debt:
+		_main_button("Choose")
 		_prompt("You owe %d mana" % me.debt, "Drink it off, or pay with your health.", true)
 		_buttons([["Lose %d health" % me.debt, func(): net.send({"t": "take_damage"})]])
 	elif state.bill:
@@ -1909,7 +1917,7 @@ func _action_bar(me: Dictionary) -> void:
 		if selected:
 			_choice_bar(me)
 		elif ready:
-			_prompt("Your turn: play a glowing card", "End your turn when you are done.", true)
+			_prompt("Your turn: play a card", "End your turn when you are done.", true)
 		elif _should_drink(me):
 			_prompt("Your turn: drink to play cards", "Or end your turn.", true)
 		else:
@@ -1944,7 +1952,7 @@ func _choice_bar(me: Dictionary) -> void:
 	var row := [["Play", _on_play, true, card.why != "" or short > 0]]
 	if _my_move():
 		row += [["Discard", func(): net.send({"t": "discard", "card": selected})],
-			["Exchange (%d)" % state.exchange_cost, func(): net.send({"t": "exchange", "card": selected}), false,
+			[("Exchange (%d)" if prompt_at == "centre" else "Swap (%d)") % state.exchange_cost, func(): net.send({"t": "exchange", "card": selected}), false,
 				me.mana < state.exchange_cost]]
 	_buttons(row + [["Cancel", _cancel]])
 
@@ -1978,54 +1986,62 @@ func _should_drink(me: Dictionary) -> bool:
 	return state.hand.any(func(c): return _short_of(c, me) > 0) and not state.hand.any(func(c): return _usable(c, me))
 
 
-## The one place that says what is going on and what to do next. It grows upwards from your hand.
-func _prompt(title: String, detail := "", loud := false, timed := false) -> void:
-	if not loud and not timed and state.rules:
-		detail = ""      # leave the rules on the table readable
-	var font := theme.default_font
+func _prompt_room() -> float:
+	if prompt_at != "centre":
+		return 238.0
 	# With six or more opponents the lowest seats reach down here.
-	var most := 262.0 if state.players.size() > 6 else 400.0
+	return 262.0 if state.players.size() > 6 else 400.0
+
+
+## The one place that says what is going on and what to do next.
+func _prompt(title: String, detail := "", loud := false, timed := false) -> void:
+	var slim := prompt_at == "centre"
+	if slim and not _may_react():
+		detail = ""
+	var font := theme.default_font
+	var clock_room := 26 if timed else 0
 	var wide := maxf(font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, BIG).x,
 		font.get_string_size(detail, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT_SIZE).x)
-	wide = ceilf(clampf(wide + 20, 220 if timed else 120, most) / 2) * 2
-	var tall := 20 + (14 if detail else 0) + (11 if timed else 0)
-	var box := _panel(Rect2(320 - wide / 2, 208 - tall, wide, tall))
+	wide = ceilf(clampf(wide + 16 + clock_room, 122, _prompt_room()) / 2) * 2
+	var tall := 19 + (13 if detail else 0) + (5 if timed else 0)
+	var at := Vector2(320 - wide / 2, 208 - tall)
+	if prompt_at == "right":      # on top of the button that moves the game on
+		at = Vector2(636 - wide, 225 - tall)
+	elif prompt_at == "left":     # on top of your own wizard and their things
+		at = Vector2(2, 229 - tall)
+	var box := _panel(Rect2(at, Vector2(wide, tall)))
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.07, 0.05, 0.1, 0.92)
+	style.bg_color = Color(0.07, 0.05, 0.1, 0.75 if slim else 0.92)
 	style.border_color = GOLD if loud else Color("5c546e")
-	style.set_border_width_all(1)
+	style.set_border_width_all(0 if slim else 1)
 	box.add_theme_stylebox_override("panel", style)
 	box.mouse_filter = MOUSE_FILTER_IGNORE
-	_fit(_label(title, Rect2(4, 1, wide - 8, 18), GOLD if loud else INK, true, box), SMALLEST, BIG)
-	if loud:
-		pulses.append(_rim(box, GOLD, -1, 1))
+	_fit(_label(title, Rect2(4, 0, wide - 8 - clock_room, 18), GOLD if loud else INK, true, box), SMALLEST, BIG)
 	if detail:
-		_fit(_label(detail, Rect2(4, 18, wide - 8, 14), INK, true, box))
+		_fit(_label(detail, Rect2(4, 17, wide - 8 - clock_room, 13), INK, true, box))
 	if timed:
-		var y := tall - 10
-		var track := ColorRect.new()
-		track.color = Color("2a2438")
-		track.position = Vector2(8, y)
-		track.size = Vector2(wide - 40, 6)
-		track.mouse_filter = MOUSE_FILTER_IGNORE
-		box.add_child(track)
-		timer_bar = ColorRect.new()
+		var track := _box(Rect2(2, tall - 6, wide - 4, 4), Color("2a2438"), box)
+		timer_bar = _box(Rect2(Vector2.ZERO, track.size), GOLD, track)
 		timer_bar.set_meta("wide", track.size.x)
-		timer_bar.size = track.size
-		timer_bar.mouse_filter = MOUSE_FILTER_IGNORE
-		track.add_child(timer_bar)
-		timer_text = _label("", Rect2(wide - 30, y - 4, 26, 13), GOLD, true, box)
+		timer_text = _label("", Rect2(wide - 28, 1, 25, 18), GOLD, true, box)
+		timer_text.add_theme_font_size_override("font_size", BIG)
 		_tick()
 
 
 ## A centred row of [text, action, gold, disabled] above your hand.
 func _buttons(row: Array) -> void:
-	var wide := 100 if row.size() < 4 else 96      # four just fit beside End turn
-	var x := 320 - row.size() * wide / 2
+	# Four share the space that the prompt leaves between your wizard and the main button.
+	var wide := 98 if row.size() < 4 else (94 if prompt_at == "centre" else 64)
+	var all := row.size() * (wide + 2)
+	var x := 320 - all / 2
+	if prompt_at == "right":
+		x = mini(x, 396 - all)
+	elif prompt_at == "left":
+		x = maxi(x, 244)
 	for o in row:
-		var b := _button(o[0], Rect2(x + 1, 210, wide - 2, 24), o[1], null, o.size() > 2 and o[2])
+		var b := _button(o[0], Rect2(x + 1, 210, wide, 24), o[1], null, o.size() > 2 and o[2])
 		b.disabled = o.size() > 3 and o[3]
-		x += wide
+		x += wide + 2
 
 
 ## Somebody who dropped out while the game can't go on without them.
@@ -2055,7 +2071,7 @@ func _pending_text(pend: Dictionary) -> String:
 	var full := ("You cast " if pend.caster == my_pid else _name_of(pend.caster) + " casts ") + text
 	if pend.card == "":      # a redirected spell
 		full = text
-	var room := 250.0 if state.players.size() > 6 else 388.0
+	var room := _prompt_room() - 34
 	return full if theme.default_font.get_string_size(full, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT_SIZE).x <= room else text
 
 
@@ -2104,13 +2120,13 @@ func _step_detail() -> String:
 		text += ", step %d of %d" % [plan.total - steps.size() + 1, plan.total]
 	if _step() == "target":
 		text += ". " + ("Not yourself." if plan.not_me else "You can pick yourself too.")
-	elif _step() == "burn":
-		text += ". Click a glowing card."
 	return text
 
 
 func _bill_bar(bill: Dictionary) -> void:
 	var options := []
+	if bill.k not in ["health", "mana"]:
+		_main_button("Choose")
 	match bill.k:
 		"health":
 			_prompt("You are about to lose %d health" % bill.amount, "", true)
@@ -2127,7 +2143,7 @@ func _bill_bar(bill: Dictionary) -> void:
 			_prompt("Trade %d health for 1 mana?" % bill.amount, "", true)
 			options = [["Trade", "trade"], ["No thanks", "take"]]
 		"discard":
-			_prompt("Pick %d card%s to discard" % [bill.amount, "s" if bill.amount > 1 else ""], "Click them in your hand.", true)
+			_prompt("Pick %d card%s to discard" % [bill.amount, "s" if bill.amount > 1 else ""], "Click %s in your hand." % ("them" if bill.amount > 1 else "it"), true)
 		"steal":
 			_prompt("Pick a card to steal", "This is their hand.", true)
 	if bill.cap:
@@ -2405,6 +2421,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			net.send({"t": "drink"})
 		elif event.keycode == KEY_ESCAPE and steps:
 			_cancel()
+		elif event.keycode == KEY_F2:
+			prompt_at = {"right": "left", "left": "centre", "centre": "right"}[prompt_at]
+			_show_table()
 
 
 func _cancel() -> void:
