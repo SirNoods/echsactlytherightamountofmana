@@ -2380,7 +2380,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			and not confirm.visible and not rule_box.visible and not offline.visible:
 		if event.keycode == KEY_SPACE:
 			net.send({"t": "drink"})
-		elif event.keycode == KEY_ESCAPE and steps:
+		elif event.keycode == KEY_ESCAPE and (steps or selected):
 			_cancel()
 
 
