@@ -3,6 +3,29 @@
 Versions follow [semantic versioning](https://semver.org). The Release workflow adds new sections
 from the commit messages.
 
+## 0.1.0-beta.4 (2027-01-02)
+
+After the first game night: it is now much clearer what you can do and when. It still works with
+beta 3 servers and players, but the new 10 seconds to react need the new server.
+
+### Added
+
+- A short line above your hand says what to do next, whenever it is up to you
+- Cards you can play glow, and a card that only lacks mana says how much
+- Every target shows what the spell would do before you click it
+- A turn animation with the wizard whose turn it is
+- A clear call to react: who casts what at whom, with a countdown in seconds
+- The game flashes in the taskbar when it needs you
+
+### Changed
+
+- Attack cards wear the colour of their element: fire red, ice bright blue, electric yellow.
+  Shields are silver and artefacts bronze
+- End turn, Pass, Take it and Cancel are one big button that stays in the same place
+- The cards you must discard are shown next to the mana cost
+- 10 seconds to react instead of 5, unless the host changes it
+- Escape also puts back a card you only picked
+
 ## 0.1.0-beta.3 (2027-01-01)
 
 Everyone needs this version, and so does the server. Servers now speak WebSocket, so a reverse
