@@ -112,6 +112,8 @@ var potion: TextureRect
 var win_panel: Control
 var timer_bar: ColorRect
 var timer_text: Label
+var main_text := ""     # what the main button says, and since when
+var main_since := 0.0
 var timer_tick := 0    # the last second we beeped for
 var alarm := Color("e2432f")    # what the edges of the screen glow in when you are needed
 var window_n := 0      # the spell we are timing
@@ -663,6 +665,7 @@ func _on_message(msg: Dictionary) -> void:
 				var n: int = state.pending.n if state.pending else 0
 				var fresh_spell := n != window_n
 				if fresh_spell:
+					main_since = clock      # a click meant for the last spell must not answer this one
 					window_n = n
 					window_end = clock + state.react + 1      # the server waits for the card to land
 				if state.peek != "" and state.peek != peeked:
@@ -1872,6 +1875,7 @@ func _action_bar(me: Dictionary) -> void:
 		elif _step() == "aim" and pend:
 			row.append(["The spell!", _on_thing_clicked.bind("spell", 0), true])
 		_buttons(row + [["Cancel", _cancel]])
+		_main_button("End turn" if _my_move() else ("Take it" if _damage_to(my_pid) else "Pass"))
 	elif me.debt:
 		_prompt("You owe %d mana" % me.debt, "Drink it off, or pay with your health.", true)
 		_buttons([["Lose %d health" % me.debt, func(): net.send({"t": "take_damage"})]])
@@ -1880,24 +1884,25 @@ func _action_bar(me: Dictionary) -> void:
 	elif _may_react():
 		_react_bar(pend)
 	elif _holding_up() != "":
+		_main_button("Waiting")
 		_prompt("%s lost connection" % _holding_up(), "Wait for them, or click their panel.", true)
 	elif pend:
+		_main_button("Waiting")
 		_prompt(_pending_text(pend), _waiting_text(pend), false, pend.waiting.is_empty())
 	elif state.busy:
+		_main_button("Waiting")
 		_prompt("Waiting for %s to decide" % _names(state.busy))
 	elif state.turn != my_pid:
+		_main_button("Waiting")
 		if selected and _anytime(defs[_card_in_hand(selected).id]):
 			_choice_bar(me)
 		else:
 			_prompt("%s's turn" % _name_of(state.turn), "You can already drink for your own.")
 	else:
 		var ready: bool = state.hand.any(func(c): return _usable(c, me))
-		var end := _button("End turn", Rect2(514, 229, 122, 31), func():
+		_main_button("End turn", func():
 			_reset_choice()
-			net.send({"t": "end"}), null, not ready)
-		end.add_theme_font_size_override("font_size", BIG)
-		if not ready and not selected:
-			pulses.append(_rim(end, GOLD, -1, 2))
+			net.send({"t": "end"}), not ready and not selected)
 		if selected:
 			_choice_bar(me)
 		elif ready:
@@ -1906,6 +1911,20 @@ func _action_bar(me: Dictionary) -> void:
 			_prompt("Your turn: drink to play cards", "Or end your turn.", true)
 		else:
 			_prompt("Nothing to play: end your turn", "Or click a card to discard or exchange it.", true)
+
+
+## The one button that moves the game on. It always sits in the same place, only its text changes.
+func _main_button(text: String, action := Callable(), lit := false) -> void:
+	if text != main_text:
+		main_text = text
+		main_since = clock
+	var b := _button(text, Rect2(514, 229, 122, 31), func():
+		if clock - main_since > 0.4:      # you may have been aiming for what it said a moment ago
+			action.call(), null, lit)
+	b.add_theme_font_size_override("font_size", BIG)
+	b.disabled = not action.is_valid()
+	if lit:
+		pulses.append(_rim(b, GOLD, -1, 2))
 
 
 ## What to do with the card you picked.
@@ -1932,13 +1951,9 @@ func _react_bar(pend: Dictionary) -> void:
 	var hurt := _damage_to(my_pid)
 	var ready: bool = state.hand.any(func(c): return _usable(c, _me()))
 	var timed: bool = my_pid in pend.watching
-	var advice := "Play a glowing card" if ready else "Drink to afford your reaction"
-	if hurt:
-		advice += " to defend yourself, or take it." if ready else ", or take it."
-	else:
-		advice += ", or let it be."
-	_prompt(_pending_text(pend), advice, true, timed)
-	_buttons([["Take it" if hurt else "Let it be", func(): net.send({"t": "pass"})]])
+	var answer := "take it" if hurt else "pass"
+	_prompt(_pending_text(pend), ("React with a card, or %s." if ready else "Drink to react, or %s.") % answer, true, timed)
+	_main_button("Take it" if hurt else "Pass", func(): net.send({"t": "pass"}), not ready)
 
 
 ## How much mana is missing for a card that could be played otherwise.
@@ -2096,12 +2111,12 @@ func _bill_bar(bill: Dictionary) -> void:
 	match bill.k:
 		"health":
 			_prompt("You are about to lose %d health" % bill.amount, "", true)
-			options = [["Take it", "take"]]
+			_main_button("Take it", func(): net.send({"t": "answer", "how": "take"}))
 			if bill.focus:
 				options.append(["Lose mana", "mana"])
 		"mana":
 			_prompt("You are about to lose %d mana" % bill.amount, "", true)
-			options = [["Take it", "take"]]
+			_main_button("Take it", func(): net.send({"t": "answer", "how": "take"}))
 		"visit":
 			_prompt("The Archmage is here: drink now!", "Or lose mana.", true)
 			options = [["Lose %d mana" % bill.amount, "take"]]
